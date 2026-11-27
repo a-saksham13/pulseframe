@@ -1,0 +1,171 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#101b2a">
+  <meta name="description" content="PulseFrame smart-eyewear PPG monitor">
+  <title>PulseFrame · PPG Monitor</title>
+  <link rel="manifest" href="./manifest.json">
+  <link rel="icon" href="./assets/pulseframe.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="./css/style.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand-lockup">
+      <div class="brand-mark">P</div>
+      <div>
+        <div class="brand-name">PulseFrame</div>
+        <div class="brand-subtitle">SMART EYEWEAR · PPG MONITOR</div>
+      </div>
+    </div>
+    <div class="connection-pill" id="connectionPill">
+      <span class="status-dot"></span>
+      <span id="connectionText">Not connected</span>
+    </div>
+  </header>
+
+  <main class="app-shell">
+    <section class="panel device-panel" id="devicePanel">
+      <div class="device-copy">
+        <div class="eyebrow">DEVICE</div>
+        <h1>Connect your glasses</h1>
+        <p>Turn on the XIAO ESP32-C3, then connect to PulseFrame over Bluetooth Low Energy.</p>
+      </div>
+      <div class="device-actions">
+        <button class="button button-primary" id="connectButton">Connect device</button>
+        <button class="button button-quiet" id="disconnectButton" disabled>Disconnect</button>
+      </div>
+      <p class="inline-note" id="browserNotice"></p>
+      <p class="error-note" id="errorMessage" role="alert"></p>
+    </section>
+
+    <nav class="tabs" aria-label="Main navigation">
+      <button class="tab-button active" data-tab="liveTab"><span>◉</span> Live</button>
+      <button class="tab-button" data-tab="historyTab"><span>◷</span> History</button>
+      <button class="tab-button" data-tab="analyticsTab"><span>▥</span> Analytics</button>
+    </nav>
+
+    <section class="tab-content active" id="liveTab">
+      <div class="section-heading">
+        <div>
+          <div class="eyebrow">REAL-TIME MONITORING</div>
+          <h2>Live readings</h2>
+        </div>
+        <span class="small-status" id="streamStatus">Waiting for device</span>
+      </div>
+
+      <div class="metric-grid">
+        <article class="metric-card metric-primary">
+          <div class="metric-label">PULSE RATE · EXPERIMENTAL</div>
+          <div class="metric-value"><span id="hrValue">--</span><small>BPM</small></div>
+          <div class="metric-foot" id="hrFoot">Waiting for a stable waveform</div>
+        </article>
+        <article class="metric-card">
+          <div class="metric-label">SIGNAL PERIODICITY</div>
+          <div class="metric-value metric-word" id="qualityValue">--</div>
+          <div class="metric-foot" id="qualityFoot">Not enough samples yet</div>
+        </article>
+      </div>
+
+      <article class="panel chart-panel">
+        <div class="card-heading">
+          <div>
+            <h3>PPG waveform</h3>
+            <p>Filtered AC component · last 6 seconds</p>
+          </div>
+          <span class="live-indicator"><span></span> LIVE</span>
+        </div>
+        <canvas id="liveChart" class="chart-canvas" height="220" aria-label="Live filtered PPG waveform"></canvas>
+        <div class="legend-row">
+          <span><i class="legend-swatch red-swatch"></i> Red channel</span>
+          <span><i class="legend-swatch ir-swatch"></i> IR channel</span>
+        </div>
+      </article>
+
+      <article class="panel session-panel">
+        <div class="card-heading">
+          <div>
+            <h3>Recording session</h3>
+            <p>Raw samples are saved on this phone while recording.</p>
+          </div>
+          <span class="recording-badge" id="recordingBadge">IDLE</span>
+        </div>
+        <div class="form-row">
+          <label for="locationSelect">Sensor location</label>
+          <select id="locationSelect">
+            <option value="nose">Nose</option>
+            <option value="temple">Temple</option>
+            <option value="ear">Ear</option>
+            <option value="finger">Finger (reference)</option>
+            <option value="other">Other</option>
+          </select>
+        </div>
+        <div class="session-stats">
+          <div><span>Duration</span><strong id="durationValue">00:00</strong></div>
+          <div><span>Samples received</span><strong id="sampleCountValue">0</strong></div>
+          <div><span>Missing samples</span><strong id="missingCountValue">0</strong></div>
+        </div>
+        <div class="button-row">
+          <button class="button button-primary" id="startButton" disabled>Start recording</button>
+          <button class="button button-danger" id="stopButton" disabled>Stop recording</button>
+        </div>
+        <p class="inline-note" id="recordingNote">Connect the device to begin.</p>
+      </article>
+
+      <div class="disclaimer">Research prototype only. Pulse-rate estimates and signal-quality indicators are experimental and are not medical measurements.</div>
+    </section>
+
+    <section class="tab-content" id="historyTab">
+      <div class="section-heading">
+        <div>
+          <div class="eyebrow">LOCAL RECORDINGS</div>
+          <h2>Session history</h2>
+        </div>
+        <button class="button button-small button-quiet" id="refreshHistoryButton">Refresh</button>
+      </div>
+      <div class="history-list" id="historyList"></div>
+      <div class="empty-state" id="historyEmpty">No recordings saved yet. Start a session from the Live tab.</div>
+      <article class="panel session-detail" id="sessionDetail" hidden>
+        <div class="card-heading">
+          <div><div class="eyebrow">SESSION DETAILS</div><h3 id="detailTitle">Recording</h3><p id="detailSubtitle"></p></div>
+          <button class="button button-small button-quiet" id="closeDetailButton">Back</button>
+        </div>
+        <div class="detail-metrics" id="detailMetrics"></div>
+        <canvas id="detailChart" class="chart-canvas" height="190"></canvas>
+        <div class="button-row">
+          <button class="button button-primary" id="exportCsvButton">Export CSV</button>
+          <button class="button button-quiet" id="deleteSessionButton">Delete session</button>
+        </div>
+      </article>
+    </section>
+
+    <section class="tab-content" id="analyticsTab">
+      <div class="section-heading">
+        <div><div class="eyebrow">YOUR DATA</div><h2>Analytics</h2></div>
+        <span class="small-status">Local data</span>
+      </div>
+      <div class="metric-grid">
+        <article class="metric-card"><div class="metric-label">SAVED SESSIONS</div><div class="metric-value"><span id="analyticsSessions">0</span></div><div class="metric-foot">On this browser</div></article>
+        <article class="metric-card"><div class="metric-label">AVERAGE CANDIDATE HR</div><div class="metric-value"><span id="analyticsHr">--</span><small>BPM</small></div><div class="metric-foot">Quality-qualified windows</div></article>
+      </div>
+      <article class="panel chart-panel">
+        <div class="card-heading"><div><h3>Session pulse-rate trend</h3><p>Experimental estimates, not a diagnostic trend</p></div></div>
+        <canvas id="analyticsChart" class="chart-canvas" height="220"></canvas>
+      </article>
+      <article class="panel storage-panel">
+        <div class="card-heading"><div><h3>Local storage</h3><p>Data stays in this browser until exported or deleted.</p></div></div>
+        <div class="session-stats">
+          <div><span>Stored raw samples</span><strong id="analyticsSamples">0</strong></div>
+          <div><span>Storage estimate</span><strong id="storageEstimate">Checking…</strong></div>
+        </div>
+        <div class="button-row"><button class="button button-primary" id="backupButton">Download all data (JSON)</button></div>
+      </article>
+      <div class="disclaimer">These analytics are intended for engineering evaluation. They have not been clinically validated.</div>
+    </section>
+  </main>
+
+  <footer class="app-footer">PulseFrame · Embedded Systems Design Project · Data stored locally</footer>
+  <script type="module" src="./js/app.js"></script>
+</body>
+</html>
