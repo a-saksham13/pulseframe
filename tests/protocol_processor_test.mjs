@@ -84,6 +84,25 @@ assert.ok(Math.abs(respiratoryMetric.respiratoryRate - 15) <= 2,
   `unexpected synthetic RR ${respiratoryMetric.respiratoryRate}`);
 assert.equal(respiratoryMetric.spo2Percent, null);
 
+// Long-running stream must continue respiratory re-analysis after the 60 s
+// rolling history reaches capacity. Absolute device sample indices are used
+// for this cadence rather than the capped in-memory buffer length.
+const longRunProcessor = new PpgProcessor(100);
+for (let i = 0; i < 7500; i++) {
+  const t = i / 100;
+  const respiration = Math.sin(2 * Math.PI * 0.18 * t);
+  const phase = (t * 1.25) % 1;
+  const pulse = Math.exp(-0.5 * ((phase - 0.18) / 0.055) ** 2)
+    - 0.18 * Math.exp(-0.5 * ((phase - 0.48) / 0.08) ** 2);
+  longRunProcessor.push(
+    100000 + 900 * respiration + 120 * (1 + 0.2 * respiration) * pulse,
+    110000 + 1500 * respiration + 220 * (1 + 0.2 * respiration) * pulse,
+    i
+  );
+}
+assert.ok(longRunProcessor.lastRespirationAt > 6000,
+  'respiratory re-analysis should continue after the retained 60 s window is full');
+
 // Noisy, non-finite or incompatible-rate inputs should fail safely.
 assert.throws(() => analyzePpgWindow([1, 2, 3], [1, 2, 3], 100), /At least 8 seconds/);
 assert.throws(() => new PpgProcessor(200), /supports 100 Hz only/);
@@ -101,5 +120,6 @@ console.log('Synthetic 15 breaths/min respiratory modulation: PASS', {
   rr: respiratoryMetric.respiratoryRate,
   status: respiratoryMetric.respiratoryStatus
 });
+console.log('Long-stream respiratory refresh beyond 60 s: PASS');
 console.log('Calibration guard (no SpO2 percentage): PASS');
 console.log('Invalid input and sample-rate guards: PASS');

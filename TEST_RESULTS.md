@@ -1,8 +1,15 @@
-# M2.5.3 test results
+# M2.5.4 test results
 
-Run date: 2026-11-28
+Executed on the packaged release directory.
 
-## Automated JavaScript suite
+## Static checks
+
+- `node --check docs/js/app.js`: PASS
+- `node --check docs/js/processor.js`: PASS
+- `node --check docs/js/session-validation.js`: PASS
+- HTML ID audit: 56 unique IDs; no missing IDs referenced by `app.js`: PASS
+
+## Automated tests
 
 Command:
 
@@ -10,33 +17,17 @@ Command:
 npm test
 ```
 
-Result: PASS.
+- Existing BLE packet / PPG processor regression suite: 22 assertions passed.
+- New session validation suite: 15 assertions passed.
+- Total: 37 assertions passed.
 
-Coverage:
+Coverage includes BLE packet decoding, HR/morphology filtering, synthetic HR and respiratory modulation, SpO2 calibration guard, invalid input guards, sample continuity, missing-sample gaps, duplicate/stale samples, protocol labels, session-summary calculations and long-stream respiratory refresh beyond 60 seconds.
 
-- BLE protocol-v1 packet decoding.
-- 0.5–4 Hz HR and 0.5–8 Hz morphology filter branches.
-- Synthetic 72 BPM pulse-rate estimation with baseline drift.
-- Three-detector full-consensus behavior on the synthetic HR signal.
-- IR AC/DC proxy and RED/IR R ratio calculation.
-- Guard that prevents an uncalibrated R ratio from being converted to an SpO2 percentage.
-- Synthetic 15 breaths/min respiratory modulation using RIAV/RIIV/RIFV consensus.
-- Insufficient-window, non-finite data and unsupported sample-rate guards.
+## Not covered by automated tests
 
-## Real-recording cross-language check
+- Physical BLE transmission and MAX30102 acquisition on the user's exact board.
+- Android Chrome rendering and IndexedDB behaviour on the user's phone.
+- Battery life or thermal performance.
+- Clinical accuracy of HR, respiratory rate, SpO2, SQI or perfusion-related outputs.
 
-Compared M2.5.3 JavaScript against M2.5.2 Python on 11 matched 12-second windows. Detector HR, polarity, consensus status, AC/DC proxy and R ratio matched; maximum absolute SQI score difference was 0.00189. See `CROSS_LANGUAGE_PARITY.md`.
-
-## Static validation
-
-- JavaScript modules pass `node --check`.
-- Every referenced local JS/CSS/manifest asset exists.
-- Service-worker static asset list contains the dashboard modules and updated processor.
-- HTML element IDs used by the app are present.
-
-## Not tested in this environment
-
-- Recompilation/reflashing of the ESP32 firmware (no firmware changes are required for M2.5.3).
-- Live BLE operation on a physical Android phone after this website update.
-- Long-duration storage reliability on the user's actual phone/browser.
-- Physiological accuracy against ECG or a reference pulse oximeter.
+The user's M2.5.3 website was reported working. M2.5.4 requires a short on-device regression test after deployment.

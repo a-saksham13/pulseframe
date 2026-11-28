@@ -1,17 +1,20 @@
 # Changelog
 
+## M2.5.4 — Live validation and session-context dashboard
+
+- Added recording-protocol labels (natural, controlled deep, paced, other) and optional notes.
+- Persisted protocol and notes as session metadata.
+- Added per-sample continuity checks, missing-sample counts, duplicate/stale sample counts and received packet counts.
+- Reset live processing state when a sample-index gap is detected while preserving raw samples.
+- Added end-of-session summary metrics: reportable HR-window coverage, median/mean candidate HR, candidate HR range, mean experimental SQI, full detector consensus coverage, respiratory consensus count and sample integrity.
+- Improved session details with experiment context, sample-integrity metrics and candidate-HR timeline.
+- Added per-session metadata JSON export alongside raw CSV export.
+- Added dashboard analytics for HR-window coverage and sample integrity.
+- Bumped the service-worker cache version to v4-m2-5-4.
+- BLE UUIDs, packet format, ESP32 firmware and processing algorithm remain unchanged.
+- Added exploratory analysis of the natural/uncontrolled-breathing and controlled-deep-breathing finger recordings supplied for this milestone.
+
 ## M2.5.3 — Browser processing integration
 
-- Replaced the browser autocorrelation-only estimator with the M2.5.2 Python-reference-inspired detector ensemble.
-- Added common polarity selection, detector HR consensus, pairwise event concordance and HR gating.
-- Added browser-side morphology (0.5–8 Hz) and HR-specific (0.5–4 Hz) zero-phase filter branches.
-- Added provisional composite SQI and IR AC/DC proxy.
-- Added uncalibrated RED/IR ratio-of-ratios without SpO2 conversion.
-- Added RIAV/RIIV/RIFV respiratory-rate research estimates with method-consensus gating.
-- Added the new indicators to live display, stored metrics, session details and analytics.
-- Updated service-worker cache version.
-- BLE packet protocol v1 and ESP32 firmware are unchanged.
-
-## M2.5.0 / BLE MVP
-
-- Existing BLE acquisition and browser dashboard retained.
+- Integrated detector ensemble, experimental quality indicators, ratio-of-ratios and respiratory research estimates in the browser.
+- Retained BLE protocol v1 and local IndexedDB storage.

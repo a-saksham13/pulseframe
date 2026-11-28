@@ -117,3 +117,19 @@ select { border:1px solid var(--line); border-radius:9px; padding:9px 28px 9px 1
   .secondary-metric-grid .metric-value { font-size:23px; }
   .secondary-metric-grid .metric-label { font-size:8px; letter-spacing:.7px; }
 }
+
+/* M2.5.4 session protocol annotations and validation detail */
+.notes-label { display:block; font-size:11px; font-weight:650; margin:12px 0 6px; }
+#sessionNotes { width:100%; resize:vertical; border:1px solid var(--line); border-radius:9px; padding:10px; color:var(--ink); background:white; font:inherit; font-size:12px; line-height:1.45; }
+#sessionNotes:focus, select:focus { outline:2px solid rgba(19,134,107,.22); border-color:var(--green); }
+.session-stats { grid-template-columns:repeat(4,1fr); }
+.detail-context { margin:10px 0; padding:11px 12px; background:#f7fafb; border:1px solid var(--line); border-radius:11px; font-size:11px; line-height:1.5; color:var(--muted); white-space:pre-wrap; }
+.detail-chart-heading { display:flex; justify-content:space-between; align-items:baseline; gap:10px; margin:14px 0 7px; }
+.detail-chart-heading strong { font-size:12px; }
+.detail-chart-heading small { color:var(--muted); font-size:10px; }
+@media (max-width:560px) {
+  .session-stats { grid-template-columns:repeat(2,1fr); row-gap:12px; }
+  .form-row { align-items:flex-start; flex-direction:column; }
+  .form-row select { width:100%; }
+  .detail-chart-heading { align-items:flex-start; flex-direction:column; gap:2px; }
+}

@@ -1,10 +1,10 @@
 {
   "name": "pulseframe-ble-mvp",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "private": true,
   "type": "module",
-  "description": "PulseFrame BLE smart-eyewear PPG monitor — M2.5.3 browser processing integration",
+  "description": "PulseFrame BLE smart-eyewear PPG monitor \u2014 M2.5.4 validation and session-context dashboard",
   "scripts": {
-    "test": "node tests/protocol_processor_test.mjs"
+    "test": "node tests/protocol_processor_test.mjs && node tests/session_validation_test.mjs"
   }
 }

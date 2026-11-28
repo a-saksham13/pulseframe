@@ -1,111 +1,89 @@
-# PulseFrame M2.5.3 — Browser Processing Integration
+# PulseFrame M2.5.4 — Live validation and session-context dashboard
 
-PulseFrame is a research prototype for reflective PPG acquisition using a MAX30102 and Seeed XIAO ESP32-C3, with a BLE-connected web dashboard for Android Chrome.
+M2.5.4 builds on the M2.5.3 BLE + browser dashboard. It does **not** change the BLE packet protocol or ESP32 firmware. It adds experimental-session annotation, stronger sample continuity accounting, per-session validation summaries, and a more useful history/detail view.
 
-M2.5.3 updates the browser-side signal processing to follow the M2.5.2 Python reference algorithm. The BLE protocol and ESP32 firmware are unchanged; **you do not need to reflash the XIAO for this release** if M2.5.2 BLE firmware is already working.
+## Features in this release
 
-> Research prototype only. Pulse rate, SQI, AC/DC proxy and respiratory-rate outputs are experimental. The RED/IR ratio is not an SpO2 value. Nothing in PulseFrame is a clinical measurement or a substitute for a medical device.
+- Record each session's sensor location, breathing protocol and free-text notes.
+- Protocol tags: natural breathing, controlled deep breathing, paced breathing, and other/not specified.
+- Disable location/protocol/notes controls during recording so session metadata cannot silently change mid-session.
+- Inspect sample indices one-by-one. Missing indices are counted and reset the processing window; duplicate/stale samples are counted and skipped.
+- Store packet count, missing samples and duplicate/stale sample count in session metadata.
+- Generate an end-of-session summary: median/mean candidate HR, HR range, reportable HR-window coverage, mean experimental SQI, detector-consensus coverage, respiratory consensus count, and sample-integrity percentage.
+- Show protocol and notes in session details, plus stored waveform and candidate-HR timeline.
+- Export a session's raw samples as CSV and session metadata/metrics as JSON.
+- Analytics now include reportable HR-window coverage and sample-integrity percentage.
+- Service-worker cache version bumped to M2.5.4.
 
-## What's new in M2.5.3
+## Hardware / firmware
 
-- Replaced the previous browser autocorrelation HR estimator with a JavaScript adaptation of the M2.5.2 Python ensemble.
-- Added the same 0.5–8 Hz morphology-preserving Butterworth branch used by the Python reference for beat detection.
-- Added shared polarity selection across prominence, Elgendi ERMA and MSPTDfast v2-style detectors.
-- Added detector HR consensus (5 BPM tolerance), pairwise beat-event concordance (150 ms tolerance), and a gate that suppresses HR when detector events disagree.
-- Added a composite, explicitly unvalidated engineering SQI with data integrity, pulse-template correlation, detector agreement, interval regularity and pulsatility components.
-- Added an IR AC/DC proxy, an uncalibrated RED/IR ratio-of-ratios research output, and a PPG-derived respiratory-rate research branch.
-- Added the new outputs to live display, session metrics, historical session detail and analytics.
-- Bumped the service-worker cache name so deployed clients fetch the new processor.
+Use the same XIAO ESP32-C3 + MAX30102 wiring and M2.5.3-compatible BLE firmware:
 
-## Hardware compatibility
+| XIAO ESP32-C3 | MAX30102 |
+|---|---|
+| 3V3 | VIN/VCC |
+| GND | GND |
+| D4 | SDA |
+| D5 | SCL |
 
-- Seeed Studio XIAO ESP32-C3
-- MAX30102 breakout, wired to 3V3, GND, D4/SDA and D5/SCL
-- Existing M2.5.2 BLE firmware and protocol v1
-- Android phone using Chrome
+No firmware reflash is required when upgrading from M2.5.3 if the existing BLE firmware is working.
 
-The BLE service UUIDs and packet structure remain unchanged. The firmware sends two RED/IR sample pairs per notification (or one final sample), with a uint32 sample index and 18-bit unsigned RED/IR values.
+## Deploy website update
 
-## Deploy the website
+The GitHub Pages source remains the `docs/` directory, deployed with the included GitHub Actions workflow.
 
-1. Extract this project and push the repository to GitHub (use `main` as the default branch).
-2. In GitHub, open **Settings → Pages** and set the publishing source to **GitHub Actions**.
-3. Push the project to `main`. The included `.github/workflows/pages.yml` deploys the `docs/` folder automatically when it changes.
-4. Open the generated HTTPS Pages URL in Chrome on Android.
-5. Reload the page after deployment. If the old UI remains, close the installed PWA/tab and reopen it so the service worker can activate cache `pulseframe-static-v3-m2-5-3`.
-6. Press **Connect device**, choose `PulseFrame`, and start a recording.
+1. Extract this ZIP.
+2. Replace the contents of your existing PulseFrame repository with the contents of this release, preserving folder structure.
+3. Commit and push to the branch configured by `.github/workflows/pages.yml` (normally `main`).
+4. Wait for the GitHub Pages workflow to finish.
+5. Open the same HTTPS URL in Chrome on Android.
+6. Reload the page. The service-worker cache name changed to `pulseframe-static-v4-m2-5-4`, which causes the old static cache to be replaced.
 
-Web Bluetooth requires a secure context and explicit user permission. Keep the page in the foreground while recording; browsers may suspend background pages.
+Existing IndexedDB session records are preserved. The database schema did not change; new metadata fields are added to newly created session records. Older sessions are still displayed, with missing protocol information shown as `Other / not specified`.
 
-## Install and run the JavaScript tests
+## Recording sessions
 
-Node.js 18 or newer is recommended.
+On the Live tab, select:
 
-```bash
+- **Sensor location** — nose, temple, ear, finger or other.
+- **Recording protocol** — choose the breathing/activity condition that best describes the trial.
+- **Session notes** — optional notes about posture, sensor placement, movement or experimental procedure.
+
+Then connect, start recording and stop when finished. The protocol and notes are saved with the session. The session detail view reports missing/duplicate samples, candidate-HR window coverage and other engineering summaries.
+
+### Interpreting validation summaries
+
+- **Candidate HR** is an experimental PPG-derived estimate, not a clinical heart-rate measurement.
+- **Reportable HR-window coverage** is the share of processor windows where the current quality/consensus gates allowed an HR value to be displayed. It is not a measure of clinical accuracy.
+- **Sample integrity** is `received / (received + missing)`. Duplicate/stale samples are counted separately.
+- **Experimental SQI** is an engineering heuristic and is not clinically validated.
+- **Respiratory consensus windows** are research estimates only; they require external reference validation.
+- **RED/IR ratio** is not SpO2. No calibrated SpO2 output is generated.
+
+## Run tests locally
+
+Requires Node.js 18+.
+
+```powershell
 npm test
 ```
 
-The tests cover:
+The tests cover BLE packet decoding, signal-processing behaviour, synthetic HR/respiration cases, calibration guards, sample-index continuity and session-summary calculations.
 
-- BLE v1 packet decoding.
-- HR and morphology filter branches.
-- Synthetic 72 BPM pulse-rate estimation with baseline drift.
-- Synthetic 15 breaths/min respiratory modulation.
-- Guard that prevents an uncalibrated R ratio from being converted to SpO2.
-- Invalid input and unsupported sample-rate handling.
+## Included exploratory breathing analysis
 
-## Processing design
+`analysis/input/` contains the two recordings supplied for the breathing comparison. `analysis/analyze_breathing_trials.py` regenerates the respiratory-feature plots and CSV summary. This experiment is descriptive and does not validate respiratory-rate accuracy; the exact breath timing/rate was not independently recorded.
 
-### Acquisition and windows
-
-- Nominal sample rate: 100 Hz.
-- Channels: raw RED and IR, stored unchanged in IndexedDB.
-- HR analysis: trailing window up to 12 seconds, evaluated every 2 seconds after at least 8 seconds of data.
-- Respiratory research analysis: trailing history up to 60 seconds, evaluated every 10 seconds after at least 30 seconds of data.
-- A detected BLE sample-index gap resets the live processor window. Raw samples received before and after the gap remain saved in the session, and the gap is counted.
-
-### HR detector pipeline
-
-1. Apply a zero-phase 0.5–8 Hz Butterworth band-pass to a finite analysis window.
-2. Run preliminary positive/negative polarity candidates for the adaptive prominence, Elgendi ERMA and MSPTDfast v2-style detectors.
-3. Choose a common polarity by majority vote (score tie-break).
-4. Run all three detectors with that common polarity.
-5. Form the largest detector-HR cluster within 5 BPM.
-6. Compare pulse event locations using one-to-one matching within 150 ms.
-7. Only provide a candidate HR when at least two detectors agree and mean event concordance among agreeing detectors is at least 0.50; the composite SQI must also not be POOR.
-
-The MSPTDfast v2-style implementation is an independent JavaScript adaptation, not a bit-for-bit port of the official MATLAB implementation. Filtered real-time estimates use finite rolling windows; therefore they need not equal the full-recording Python summary for the same recording. For matched 12-second windows from all 11 M2.5.2 example recordings, the JS and Python reference implementations matched candidate HR, detector polarity, consensus status, detector outputs, AC/DC proxy and R ratio; the maximum absolute SQI score difference was below 0.002. See `CROSS_LANGUAGE_PARITY.md`.
-
-### Quality and additional research outputs
-
-- The composite SQI is an engineering heuristic, not a validated clinical signal-quality standard.
-- `IR AC/DC proxy` is a relative pulse-amplitude feature. It is deliberately not labelled as a clinical perfusion index.
-- `R ratio` is the uncalibrated ratio-of-ratios, computed from red/IR AC/DC values. No SpO2 percentage is calculated or displayed.
-- Respiratory rate is explored through RIAV, RIIV and RIFV. A result is displayed only when at least two accepted method candidates agree within 5 breaths/min. It remains a research estimate, not a validated respiratory measurement.
-
-### Important limitations
-
-- The current processor is configured for 100 Hz. Changing the ESP32 sampling rate requires updating the filter coefficients and tests.
-- The current 100 Hz setting is intended for pulse-rate experiments, not precise PTT timing.
-- The 0.5–8 Hz branch is used for beat detection and morphology; the 0.5–4 Hz branch is retained as a separate HR filter reference.
-- No motion-artifact cancellation is implemented yet. The IMU integration is the next hardware milestone.
-- No medical calibration is available for SpO2 or BP.
-- No independently measured pulse/ECG reference is bundled with the current recordings. Algorithm agreement is not proof of physiological accuracy.
-
-## Local storage
-
-Raw sample chunks and derived metrics are saved to IndexedDB in the phone's browser. Session CSV export contains raw RED/IR readings; the full JSON backup includes session metadata and stored metric windows. Browser storage may be cleared by the user or operating system, so export periodic backups for important data.
-
-## Project layout
-
-```text
-firmware/PulseFrame_ESP32C3/   Existing ESP32-C3 BLE firmware (unchanged)
-docs/index.html               Mobile web dashboard
-docs/css/style.css            Dashboard styles
-docs/js/app.js                UI, recording and persistence
-docs/js/ble.js                BLE GATT and protocol-v1 decoder
-docs/js/processor.js          M2.5.3 browser-side PPG processing
-docs/js/database.js           IndexedDB persistence
-docs/js/charts.js             Canvas waveform/trend charts
-docs/sw.js                    PWA service worker
+```powershell
+py -m pip install numpy pandas scipy matplotlib
+py analysis/analyze_breathing_trials.py
 ```
+
+## Project status
+
+- BLE transport: unchanged from M2.5.3.
+- Live HR and research indicators: unchanged processing algorithm from M2.5.3.
+- Session metadata, sample continuity and validation summaries: updated in M2.5.4.
+- Physical Android regression test: must be performed after deploying this release; static checks and automated tests do not substitute for an on-device test.
+
+Research prototype only. Not a medical device and not for diagnosis or treatment decisions.

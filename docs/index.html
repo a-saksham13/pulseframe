@@ -119,10 +119,22 @@
             <option value="other">Other</option>
           </select>
         </div>
+        <div class="form-row">
+          <label for="protocolSelect">Recording protocol</label>
+          <select id="protocolSelect">
+            <option value="natural_breathing">Natural breathing</option>
+            <option value="controlled_deep_breathing">Controlled deep breathing</option>
+            <option value="paced_breathing">Paced breathing</option>
+            <option value="other">Other / not specified</option>
+          </select>
+        </div>
+        <label class="notes-label" for="sessionNotes">Session notes (optional)</label>
+        <textarea id="sessionNotes" rows="2" maxlength="400" placeholder="e.g. Seated, glasses adjusted once, intentionally slow deep breaths..."></textarea>
         <div class="session-stats">
           <div><span>Duration</span><strong id="durationValue">00:00</strong></div>
           <div><span>Samples received</span><strong id="sampleCountValue">0</strong></div>
           <div><span>Missing samples</span><strong id="missingCountValue">0</strong></div>
+          <div><span>Packets received</span><strong id="packetCountValue">0</strong></div>
         </div>
         <div class="button-row">
           <button class="button button-primary" id="startButton" disabled>Start recording</button>
@@ -149,11 +161,18 @@
           <div><div class="eyebrow">SESSION DETAILS</div><h3 id="detailTitle">Recording</h3><p id="detailSubtitle"></p></div>
           <button class="button button-small button-quiet" id="closeDetailButton">Back</button>
         </div>
+        <div class="detail-context" id="detailContext"></div>
         <div class="detail-metrics" id="detailMetrics"></div>
+        <div class="detail-chart-heading"><strong>Stored raw PPG preview</strong><small>Downsampled for display</small></div>
         <canvas id="detailChart" class="chart-canvas" height="190"></canvas>
+        <div class="detail-chart-heading"><strong>Candidate pulse-rate timeline</strong><small>Only quality-qualified windows</small></div>
+        <canvas id="detailHrChart" class="chart-canvas" height="170"></canvas>
         <div class="button-row">
           <button class="button button-primary" id="exportCsvButton">Export CSV</button>
-          <button class="button button-quiet" id="deleteSessionButton">Delete session</button>
+          <button class="button button-quiet" id="exportMetadataButton">Export session JSON</button>
+        </div>
+        <div class="button-row">
+          <button class="button button-danger" id="deleteSessionButton">Delete session</button>
         </div>
       </article>
     </section>
@@ -168,6 +187,8 @@
         <article class="metric-card"><div class="metric-label">AVERAGE CANDIDATE HR</div><div class="metric-value"><span id="analyticsHr">--</span><small>BPM</small></div><div class="metric-foot">Experimental, quality-qualified windows</div></article>
         <article class="metric-card"><div class="metric-label">MEAN IR AC/DC PROXY</div><div class="metric-value"><span id="analyticsPi">--</span><small>%</small></div><div class="metric-foot">Relative amplitude, not clinical PI</div></article>
         <article class="metric-card"><div class="metric-label">RESPIRATORY CONSENSUS WINDOWS</div><div class="metric-value"><span id="analyticsResp">0</span></div><div class="metric-foot">Research-only candidate windows</div></article>
+        <article class="metric-card"><div class="metric-label">REPORTABLE HR WINDOWS</div><div class="metric-value"><span id="analyticsCoverage">--</span><small>%</small></div><div class="metric-foot">Qualified windows / all windows</div></article>
+        <article class="metric-card"><div class="metric-label">SAMPLE INTEGRITY</div><div class="metric-value"><span id="analyticsIntegrity">--</span><small>%</small></div><div class="metric-foot">Received / expected samples</div></article>
       </div>
       <article class="panel chart-panel">
         <div class="card-heading"><div><h3>Session pulse-rate trend</h3><p>Experimental estimates, not a diagnostic trend</p></div></div>

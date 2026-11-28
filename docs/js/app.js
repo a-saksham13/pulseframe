@@ -6,6 +6,7 @@ import {
 } from './database.js';
 import { PpgProcessor } from './processor.js';
 import { drawWaveform, drawTrend } from './charts.js';
+import { protocolLabel, inspectSampleIndex, summarizeSession } from './session-validation.js';
 
 const SAMPLE_RATE = 100;
 const DISPLAY_SAMPLES = 600;
@@ -26,6 +27,8 @@ const state = {
   irDisplay: [],
   lastExpectedIndex: null,
   missingSamples: 0,
+  duplicateSamples: 0,
+  packetCount: 0,
   lastMetricPersistAt: 0,
   currentDetailId: null,
   error: ''
@@ -58,6 +61,9 @@ function updateConnectionUi(connected, deviceName = 'PulseFrame') {
 function updateRecordingUi() {
   $('startButton').disabled = !state.connected || state.recording;
   $('stopButton').disabled = !state.recording;
+  $('locationSelect').disabled = state.recording;
+  $('protocolSelect').disabled = state.recording;
+  $('sessionNotes').disabled = state.recording;
   $('recordingBadge').textContent = state.recording ? 'RECORDING' : 'IDLE';
   $('recordingBadge').classList.toggle('recording', state.recording);
   setText('streamStatus', state.recording ? 'Receiving PPG data' : (state.connected ? 'Connected · idle' : 'Waiting for device'));
@@ -149,21 +155,27 @@ function persistSessionMetadata() {
 
 function processPacket(packet) {
   if (!state.recording || !state.activeSession) return;
-
-  if (state.lastExpectedIndex !== null && packet.firstSampleIndex > state.lastExpectedIndex) {
-    const gap = packet.firstSampleIndex - state.lastExpectedIndex;
-    state.missingSamples += gap;
-    // A gap breaks filter/periodicity continuity. Restart the estimator window.
-    state.processor.reset();
-    setText('recordingNote', `Data gap detected (${gap} samples). Quality window restarted; raw samples are still being saved.`);
-  } else if (state.lastExpectedIndex !== null && packet.firstSampleIndex < state.lastExpectedIndex) {
-    // Ignore stale/duplicate packet data to avoid double-counting.
-    return;
-  }
+  state.packetCount++;
 
   for (const sample of packet.samples) {
-    if (state.lastExpectedIndex !== null && sample.sampleIndex < state.lastExpectedIndex) continue;
-    const processed = state.processor.push(sample.red, sample.ir);
+    const continuity = inspectSampleIndex(state.lastExpectedIndex, sample.sampleIndex);
+    if (continuity.action === 'invalid') continue;
+    if (continuity.action === 'duplicate_or_stale') {
+      state.duplicateSamples++;
+      continue;
+    }
+    if (continuity.action === 'accept_after_gap') {
+      const gap = continuity.missing;
+      state.missingSamples += gap;
+      // A gap breaks filter/periodicity continuity. Restart estimator state,
+      // but preserve and continue storing the raw samples around the gap.
+      state.processor.reset();
+      state.redDisplay = [];
+      state.irDisplay = [];
+      setText('recordingNote', `Data gap detected (${gap} missing sample${gap === 1 ? '' : 's'}). Processing window restarted; raw samples are still being saved.`);
+    }
+
+    const processed = state.processor.push(sample.red, sample.ir, sample.sampleIndex);
     pushDisplay(processed.redFiltered, processed.irFiltered);
 
     state.pendingSamples.push({
@@ -209,6 +221,10 @@ function processPacket(packet) {
 
   setText('sampleCountValue', state.activeSession.sampleCount.toLocaleString());
   setText('missingCountValue', state.missingSamples.toLocaleString());
+  setText('packetCountValue', state.packetCount.toLocaleString());
+  state.activeSession.packetCount = state.packetCount;
+  state.activeSession.missingSamples = state.missingSamples;
+  state.activeSession.duplicateSamples = state.duplicateSamples;
 
   const now = Date.now();
   if (now - state.lastMetricPersistAt > 5000) {
@@ -252,13 +268,19 @@ async function startRecording() {
     endedAt: null,
     durationSeconds: 0,
     location: $('locationSelect').value,
+    protocol: $('protocolSelect').value,
+    protocolLabel: protocolLabel($('protocolSelect').value),
+    notes: $('sessionNotes').value.trim(),
     sampleRate: SAMPLE_RATE,
     status: 'recording',
     sampleCount: 0,
     missingSamples: 0,
+    duplicateSamples: 0,
+    packetCount: 0,
     metrics: [],
-    firmware: 'PulseFrame BLE MVP v0.1',
-    processing: 'PulseFrame JS ensemble M2.5.3 (100 Hz; 0.5–8 Hz morphology branch)'
+    firmware: 'PulseFrame ESP32-C3 BLE firmware (MVP protocol v1)',
+    processing: 'PulseFrame JS ensemble M2.5.3 algorithm; M2.5.4 session capture (100 Hz; 0.5–8 Hz morphology branch)',
+    appVersion: 'M2.5.4'
   };
 
   state.activeSession = session;
@@ -272,12 +294,15 @@ async function startRecording() {
   state.irDisplay = [];
   state.lastExpectedIndex = null;
   state.missingSamples = 0;
+  state.duplicateSamples = 0;
+  state.packetCount = 0;
   state.lastMetricPersistAt = 0;
   updateMetricUi({ hr: null, qualityScore: null, quality: 'WARMING UP', consensusStatus: 'warming_up', acDcProxyPercent: null, ratioOfRatios: null, respiratoryRate: null, respiratoryStatus: 'waiting_for_30s_of_data' });
   setText('sampleCountValue', '0');
   setText('missingCountValue', '0');
+  setText('packetCountValue', '0');
   setText('durationValue', '00:00');
-  setText('recordingNote', 'Recording raw red and IR samples. Keep the sensor steady.');
+  setText('recordingNote', `Recording ${protocolLabel(session.protocol).toLowerCase()} at ${session.location}. Keep the sensor steady.`);
 
   try {
     state.recording = true;
@@ -320,6 +345,15 @@ async function finishRecording(status = 'completed', sendStop = true) {
   session.durationSeconds = Math.max(0, (session.endedAt - session.startedAt) / 1000);
   session.status = status;
   session.missingSamples = state.missingSamples;
+  session.duplicateSamples = state.duplicateSamples;
+  session.packetCount = state.packetCount;
+  session.summary = summarizeSession(
+    session.metrics,
+    session.sampleCount,
+    session.missingSamples,
+    session.duplicateSamples
+  );
+  session.sampleIntegrityPercent = session.summary.sampleIntegrityPercent;
   await updateSession(session);
 
   state.activeSession = null;
@@ -361,9 +395,9 @@ async function renderHistory() {
     button.dataset.sessionId = String(session.id);
     const left = document.createElement('div');
     const title = document.createElement('strong');
-    title.textContent = `${session.location || 'unknown'} · ${session.status || 'recording'}`;
+    title.textContent = `${session.location || 'unknown'} · ${protocolLabel(session.protocol)} · ${session.status || 'recording'}`;
     const date = document.createElement('small');
-    date.textContent = new Date(session.startedAt).toLocaleString();
+    date.textContent = `${new Date(session.startedAt).toLocaleString()} · ${formatDuration(session.durationSeconds || 0)}`;
     left.append(title, date);
     const right = document.createElement('div');
     right.className = 'history-right';
@@ -404,21 +438,34 @@ async function openSessionDetail(sessionId) {
   setText('detailTitle', `${session.location || 'Unknown'} recording`);
   setText('detailSubtitle', `${new Date(session.startedAt).toLocaleString()} · ${formatDuration(session.durationSeconds || 0)} · ${session.status}`);
 
-  const validMetrics = (session.metrics || []).filter(m => Number.isFinite(m.hr) && m.quality !== 'POOR');
-  const avg = hrsMean(validMetrics);
-  const piValues = (session.metrics || []).filter(m => m.quality !== 'POOR').map(m => m.acDcProxyPercent).filter(Number.isFinite);
-  const ratioValues = (session.metrics || []).filter(m => m.quality !== 'POOR').map(m => m.ratioOfRatios).filter(Number.isFinite);
-  const rrValues = (session.metrics || []).map(m => m.respiratoryRate).filter(Number.isFinite);
-  const chips = [
-    ['Samples', (session.sampleCount || samples.length).toLocaleString()],
-    ['Average candidate HR', avg === null ? '--' : `${avg} BPM`],
-    ['Mean IR AC/DC proxy', piValues.length ? `${(piValues.reduce((a, b) => a + b, 0) / piValues.length).toFixed(3)}%` : '--'],
-    ['Median R ratio', ratioValues.length ? medianValue(ratioValues).toFixed(3) : '--'],
-    ['RR research windows', String(rrValues.length)],
-    ['Missing', String(session.missingSamples || 0)]
+  const summary = session.summary || summarizeSession(
+    session.metrics || [], session.sampleCount || samples.length,
+    session.missingSamples || 0, session.duplicateSamples || 0
+  );
+  const contextLines = [
+    `Protocol: ${protocolLabel(session.protocol)}`,
+    `Notes: ${session.notes || 'None'}`,
+    `Processing: ${session.processing || 'Not recorded'}`
+  ];
+  $('detailContext').textContent = contextLines.join('\n');
+
+  const metrics = [
+    ['Samples received', (session.sampleCount || samples.length).toLocaleString()],
+    ['Packets received', String(session.packetCount || 0)],
+    ['Missing samples', String(session.missingSamples || 0)],
+    ['Duplicate/stale samples', String(session.duplicateSamples || 0)],
+    ['Sample integrity', Number.isFinite(summary.sampleIntegrityPercent) ? `${summary.sampleIntegrityPercent.toFixed(2)}%` : '--'],
+    ['Reportable HR windows', `${summary.reportableHrWindows}/${summary.totalMetricWindows}`],
+    ['HR window coverage', Number.isFinite(summary.reportableHrWindowPercent) ? `${summary.reportableHrWindowPercent.toFixed(1)}%` : '--'],
+    ['Median candidate HR', Number.isFinite(summary.medianHrBpm) ? `${summary.medianHrBpm.toFixed(1)} BPM` : '--'],
+    ['Candidate HR range', Number.isFinite(summary.minimumHrBpm) ? `${summary.minimumHrBpm.toFixed(1)}–${summary.maximumHrBpm.toFixed(1)} BPM` : '--'],
+    ['Mean experimental SQI', Number.isFinite(summary.meanExperimentalSqi) ? summary.meanExperimentalSqi.toFixed(3) : '--'],
+    ['Full-consensus windows', `${summary.fullConsensusWindows}/${summary.totalMetricWindows}`],
+    ['RR research windows', String(summary.respiratoryConsensusWindows)],
+    ['Median RR candidate', Number.isFinite(summary.medianRespiratoryCandidateBpm) ? `${summary.medianRespiratoryCandidateBpm.toFixed(1)} /min` : '--']
   ];
   $('detailMetrics').innerHTML = '';
-  for (const [label, value] of chips) {
+  for (const [label, value] of metrics) {
     const chip = document.createElement('span');
     chip.className = 'detail-chip';
     chip.textContent = `${label}: `;
@@ -427,6 +474,7 @@ async function openSessionDetail(sessionId) {
     chip.append(strong);
     $('detailMetrics').append(chip);
   }
+
   const stride = Math.max(1, Math.ceil(samples.length / 1200));
   const red = [], ir = [];
   for (let i = 0; i < samples.length; i += stride) {
@@ -436,8 +484,15 @@ async function openSessionDetail(sessionId) {
   drawWaveform($('detailChart'), [
     { values: removeMean(red) },
     { values: removeMean(ir) }
-  ], ['Raw AC preview', 'Downsampled']);
+  ], ['RED raw AC preview', 'IR raw AC preview']);
+
+  const hrPoints = (session.metrics || [])
+    .filter(metric => Number.isFinite(metric.hr) && metric.quality !== 'POOR')
+    .map(metric => ({ hr: metric.hr }));
+  drawTrend($('detailHrChart'), hrPoints);
+
   $('exportCsvButton').onclick = () => exportSessionCsv(session, samples);
+  $('exportMetadataButton').onclick = () => exportSessionMetadata(session);
   $('deleteSessionButton').onclick = async () => {
     if (!confirm('Delete this session and its raw samples from this browser?')) return;
     await deleteSession(sessionId);
@@ -469,6 +524,18 @@ function exportSessionCsv(session, samples) {
   downloadBlob(blob, `pulseframe_${session.location || 'session'}_${session.id}.csv`);
 }
 
+function exportSessionMetadata(session) {
+  const payload = {
+    exportedAt: new Date().toISOString(),
+    session,
+    note: 'Contains session metadata and derived metrics. Raw samples are available in the separate CSV export.'
+  };
+  const blob = new Blob([JSON.stringify(payload, null, 2)], {
+    type: 'application/json;charset=utf-8'
+  });
+  downloadBlob(blob, `pulseframe_session_${session.id}_metadata.json`);
+}
+
 function downloadBlob(blob, filename) {
   const url = URL.createObjectURL(blob);
   const anchor = document.createElement('a');
@@ -487,10 +554,17 @@ async function renderAnalytics() {
   const average = hrsMean(qualified);
   const piValues = allMetrics.filter(metric => metric.quality !== 'POOR' && Number.isFinite(metric.acDcProxyPercent)).map(metric => metric.acDcProxyPercent);
   const rrValues = allMetrics.filter(metric => Number.isFinite(metric.respiratoryRate)).map(metric => metric.respiratoryRate);
+  const sessionSummaries = sessions.map(session => session.summary || summarizeSession(
+    session.metrics || [], session.sampleCount || 0, session.missingSamples || 0, session.duplicateSamples || 0
+  ));
+  const windowCoverage = sessionSummaries.map(summary => summary.reportableHrWindowPercent).filter(Number.isFinite);
+  const integrityValues = sessionSummaries.map(summary => summary.sampleIntegrityPercent).filter(Number.isFinite);
   setText('analyticsSessions', String(sessions.length));
   setText('analyticsHr', average === null ? '--' : String(average));
   setText('analyticsPi', piValues.length ? (piValues.reduce((a, b) => a + b, 0) / piValues.length).toFixed(3) : '--');
   setText('analyticsResp', String(rrValues.length));
+  setText('analyticsCoverage', windowCoverage.length ? (windowCoverage.reduce((a, b) => a + b, 0) / windowCoverage.length).toFixed(1) : '--');
+  setText('analyticsIntegrity', integrityValues.length ? (integrityValues.reduce((a, b) => a + b, 0) / integrityValues.length).toFixed(2) : '--');
   setText('analyticsSamples', sessions.reduce((sum, session) => sum + (session.sampleCount || 0), 0).toLocaleString());
 
   const points = [];
@@ -570,6 +644,9 @@ async function initialize() {
   $('refreshHistoryButton').addEventListener('click', renderHistory);
   $('closeDetailButton').addEventListener('click', closeSessionDetail);
   $('backupButton').addEventListener('click', () => exportAllData().catch(error => setError(error.message)));
+  $('sessionNotes').addEventListener('input', () => {
+    if (state.recording) setText('recordingNote', 'Session notes are fixed when recording starts. Stop and start a new session to change the protocol or notes.');
+  });
 
   window.addEventListener('resize', scheduleLiveChart);
   drawWaveform($('liveChart'), [], []);
