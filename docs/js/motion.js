@@ -72,6 +72,18 @@ function autocorrelationPeak(values, fs) {
   };
 }
 
+/**
+ * Normalize the current BLE protocol's one-sample IMU notification and the
+ * optional { samples: [...] } envelope used by batch-capable callers.
+ * M3.0.0 decoded each 20-byte notification to a single sample object; the app
+ * incorrectly treated that object as an array envelope.
+ */
+export function normalizeImuPayload(payload) {
+  if (Array.isArray(payload?.samples)) return payload.samples;
+  if (payload && Number.isFinite(payload.elapsedMs)) return [payload];
+  return [];
+}
+
 export class MotionProcessor {
   constructor(sampleRateHz = DEFAULT_FS) {
     if (!Number.isFinite(sampleRateHz) || sampleRateHz <= 0) {

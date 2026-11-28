@@ -15,6 +15,10 @@ export class PulseFrameBle {
     this.imuCharacteristic = null;
     this.imuStatusCharacteristic = null;
     this.imuAvailable = false;
+    this.imuNotificationCount = 0;
+    this.imuDecodeErrorCount = 0;
+    this.lastImuNotificationBytes = 0;
+    this.lastImuNotificationAt = null;
     this.onSamples = onSamples;
     this.onImu = onImu;
     this.onDisconnect = onDisconnect;
@@ -70,7 +74,7 @@ export class PulseFrameBle {
       if (this.imuAvailable) {
         this.imuCharacteristic.addEventListener('characteristicvaluechanged', this.handleImuValueChanged);
         await this.imuCharacteristic.startNotifications();
-        this.onStatus?.('Connected. PPG and MPU6050 notifications enabled.');
+        this.onStatus?.('MPU6050 detected; IMU notifications subscribed. Start a recording to receive samples.');
       } else {
         this.onStatus?.('Connected. PPG enabled; MPU6050 was not detected by the firmware.');
       }
@@ -94,12 +98,37 @@ export class PulseFrameBle {
   }
 
   handleImuValueChanged(event) {
+    const view = event?.target?.value;
+    this.imuNotificationCount++;
+    this.lastImuNotificationAt = Date.now();
+    this.lastImuNotificationBytes = view?.byteLength ?? 0;
     try {
-      const decoded = decodeImuPacket(event.target.value);
-      if (decoded) this.onImu?.(decoded);
+      const decoded = decodeImuPacket(view);
+      if (!decoded) {
+        this.imuDecodeErrorCount++;
+        this.onStatus?.(`IMU notification received (${this.lastImuNotificationBytes} bytes) but packet was ignored.`);
+        return;
+      }
+      // The v1 wire protocol carries exactly one sample per notification.
+      // onImu receives that decoded sample object.
+      this.onImu?.(decoded);
+      if (this.imuNotificationCount === 1) {
+        this.onStatus?.('First IMU notification received; MPU6050 stream is active.');
+      }
     } catch (error) {
-      this.onStatus?.('IMU packet decode error: ' + error.message);
+      this.imuDecodeErrorCount++;
+      this.onStatus?.('IMU notification handling error: ' + error.message);
     }
+  }
+
+  getDiagnostics() {
+    return {
+      imuAvailable: this.imuAvailable,
+      imuNotifications: this.imuNotificationCount,
+      imuDecodeErrors: this.imuDecodeErrorCount,
+      lastImuNotificationBytes: this.lastImuNotificationBytes,
+      lastImuNotificationAt: this.lastImuNotificationAt
+    };
   }
 
   handleDisconnected() {

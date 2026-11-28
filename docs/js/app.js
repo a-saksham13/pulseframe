@@ -6,7 +6,7 @@ import {
 } from './database.js';
 import { PpgProcessor } from './processor.js';
 import { ContactMonitor, CONTACT_STATUS } from './contact-monitor.js';
-import { MotionProcessor } from './motion.js';
+import { MotionProcessor, normalizeImuPayload } from './motion.js';
 import { drawWaveform, drawTrend } from './charts.js';
 import { protocolLabel, inspectSampleIndex, summarizeSession } from './session-validation.js';
 
@@ -121,7 +121,7 @@ function scheduleMotionChart() {
     drawWaveform($('motionChart'), [
       { values: state.imuDisplayAccel },
       { values: state.imuDisplayGyro }
-    ], ['Dynamic accel RMS (mg)', 'Gyro RMS (deg/s) · last 4 s']);
+    ], ['Dynamic accel RMS (mg)', 'Gyro RMS (deg/s) · last 4 s'], 'Waiting for IMU samples…');
   });
 }
 
@@ -137,7 +137,7 @@ function updateMotionUi(metric, connected = state.connected) {
   }
   setText('imuAvailabilityValue', state.ble?.imuAvailable ? 'READY' : 'NOT FOUND');
   setText('imuAvailabilityFoot', state.ble?.imuAvailable
-    ? 'MPU6050 notifications enabled · nominal 25 Hz'
+    ? 'MPU6050 detected · waiting for first IMU notification (nominal 25 Hz)'
     : 'PPG can run, but IMU data is unavailable');
   if (!metric) {
     setText('motionStateValue', state.ble?.imuAvailable ? 'WARMING UP' : 'UNAVAILABLE');
@@ -164,7 +164,10 @@ function updateMotionUi(metric, connected = state.connected) {
 
 function processImuPacket(packet) {
   if (!state.recording || !state.activeSession) return;
-  for (const sample of packet.samples) {
+  // IMU protocol v1 sends one sample per 20-byte notification.
+  // Normalize both a single decoded sample and a future batch envelope.
+  const imuSamples = normalizeImuPayload(packet);
+  for (const sample of imuSamples) {
     if (!Number.isFinite(sample.elapsedMs) || sample.elapsedMs < 0) {
       state.imuInvalidSamples++;
       continue;
@@ -670,8 +673,8 @@ async function startRecording() {
     signalEvents: [],
     metrics: [],
     firmware: 'PulseFrame ESP32-C3 BLE firmware M3.0.0 (PPG protocol v1 + IMU protocol v1)',
-    processing: 'PulseFrame JS M2.5.5 PPG pipeline + M3.0.0 rule-based motion features; motion labels are experimental and do not automatically invalidate PPG',
-    appVersion: 'M3.0.0'
+    processing: 'PulseFrame JS M2.5.5 PPG pipeline + M3.0.1 single-sample IMU notification integration + M3.0.0 rule-based motion features; motion labels are experimental and do not automatically invalidate PPG',
+    appVersion: 'M3.0.1'
   };
 
   state.activeSession = session;
@@ -1284,8 +1287,8 @@ async function initialize() {
 
   window.addEventListener('resize', scheduleLiveChart);
   drawWaveform($('liveChart'), [], []);
-  drawWaveform($('motionChart'), [], []);
-  drawWaveform($('detailMotionChart'), [], []);
+  drawWaveform($('motionChart'), [], [], 'Waiting for IMU samples…');
+  drawWaveform($('detailMotionChart'), [], [], 'No IMU samples saved for this session.');
   drawTrend($('analyticsChart'), []);
   updateMotionUi(null, false);
   await renderHistory();

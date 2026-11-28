@@ -10,7 +10,7 @@ function prepareCanvas(canvas) {
   return { ctx, width, height };
 }
 
-export function drawWaveform(canvas, series, labels = []) {
+export function drawWaveform(canvas, series, labels = [], emptyMessage = 'Waiting for PPG samples…') {
   if (!canvas) return;
   const { ctx, width, height } = prepareCanvas(canvas);
   const left = 34, right = 10, top = 12, bottom = 22;
@@ -38,7 +38,7 @@ export function drawWaveform(canvas, series, labels = []) {
   if (!nonEmpty.length) {
     ctx.fillStyle = '#8995a3';
     ctx.textAlign = 'center';
-    ctx.fillText('Waiting for PPG samples…', width / 2, height / 2);
+    ctx.fillText(emptyMessage, width / 2, height / 2);
     return;
   }
 
