@@ -20,7 +20,7 @@ const metrics = [
   { hr: null, quality: 'POOR', qualityScore: 0.2, consensusStatus: 'no_consensus', respiratoryRate: null },
   { hr: 76, quality: 'FAIR', qualityScore: 0.6, consensusStatus: 'full_consensus', respiratoryRate: 15 }
 ];
-const summary = summarizeSession(metrics, 980, 20, 2);
+const summary = summarizeSession(metrics, 980, 20, 2, [], { contactLostSamples: 50, hrInvalidSamples: 75, spo2InvalidSamples: 80, invalidSampleRecords: 2 });
 assert.equal(summary.totalMetricWindows, 4);
 assert.equal(summary.reportableHrWindows, 3);
 assert.equal(summary.reportableHrWindowPercent, 75);
@@ -29,6 +29,10 @@ assert.equal(summary.fullConsensusWindows, 2);
 assert.equal(summary.respiratoryConsensusWindows, 2);
 assert.equal(summary.sampleIntegrityPercent, 98);
 assert.equal(summary.duplicateSamples, 2);
+assert.equal(summary.contactLostSamples, 50);
+assert.equal(summary.hrInvalidSamples, 75);
+assert.equal(summary.spo2InvalidSamples, 80);
+assert.equal(summary.invalidSampleRecords, 2);
 
 console.log('Session protocol labels: PASS');
 console.log('Sample continuity / gap / duplicate inspection: PASS');

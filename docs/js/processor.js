@@ -1,5 +1,5 @@
 /*
- * PulseFrame browser-side PPG processor, M2.5.3.
+ * PulseFrame browser-side PPG processor, M2.5.5.
  *
  * The detector/filter logic is an independent JavaScript adaptation of the
  * M2.5.2 Python reference implementation. It is intended for engineering
@@ -663,8 +663,75 @@ function computeQuality(raw, filtered, fs, peaks, regularity, polarity, missingF
   };
 }
 
-function ratioOfRatios(red, ir, irFilteredOriented, peaks, fs) {
-  if (peaks.length < 4) return { ratio: null, validBeats: 0, status: 'insufficient_beats' };
+function ratioOfRatios(red, ir, redPeaks, irFilteredOriented, irPeaks, fs, contactStatus = 'GOOD') {
+  const base = {
+    ratio: null, ratioMad: null, validBeats: 0, acceptedBeats: 0,
+    redAcDcProxyPercent: null, irAcDcProxyPercent: null,
+    channelAgreement: null, spo2Percent: null,
+    qualityEligible: false, gateChecks: {}, status: 'insufficient_beats'
+  };
+  if (contactStatus === 'CONTACT_LOST') return { ...base, status: 'contact_lost' };
+  if (contactStatus === 'RED_CHANNEL_WEAK') return { ...base, status: 'red_channel_weak' };
+  if (contactStatus === 'IR_CHANNEL_WEAK') return { ...base, status: 'ir_channel_weak' };
+  if (contactStatus !== 'GOOD') return { ...base, status: 'contact_not_confirmed' };
+  if (red.length !== ir.length || red.length < fs * 8 || irPeaks.length < 4 || redPeaks.length < 4) {
+    return { ...base, status: 'insufficient_beats' };
+  }
+
+  const redDcMedian = median(red);
+  const irDcMedian = median(ir);
+  const redClipped = red.filter(v => v >= 262141).length / red.length;
+  const irClipped = ir.filter(v => v >= 262141).length / ir.length;
+  const redFlat = red.slice(1).filter((v, i) => v === red[i]).length / Math.max(1, red.length - 1);
+  const irFlat = ir.slice(1).filter((v, i) => v === ir[i]).length / Math.max(1, ir.length - 1);
+  const redLowThreshold = Math.max(5000, redDcMedian * 0.20);
+  const irLowThreshold = Math.max(5000, irDcMedian * 0.20);
+  const redLowReturnFraction = red.filter(v => v < redLowThreshold).length / red.length;
+  const irLowReturnFraction = ir.filter(v => v < irLowThreshold).length / ir.length;
+  const redDcRelativeMad = redDcMedian > 0 ? mad(red, redDcMedian) / redDcMedian : Infinity;
+  const irDcRelativeMad = irDcMedian > 0 ? mad(ir, irDcMedian) / irDcMedian : Infinity;
+  const channelAgreement = matchPeakEvents(redPeaks, irPeaks, fs, 0.20);
+
+  // Conservative engineering checks. These are deliberately not described as
+  // clinical pulse-oximeter acceptance limits. They catch sustained low-return
+  // segments that can be hidden by a whole-window median (e.g. a sensor removed
+  // for the final seconds of a recording).
+  const gateDiagnostics = {
+    redDcMedian,
+    irDcMedian,
+    redLowReturnFraction,
+    irLowReturnFraction,
+    redDcRelativeMad,
+    irDcRelativeMad,
+    redClippedFraction: redClipped,
+    irClippedFraction: irClipped,
+    redFlatFraction: redFlat,
+    irFlatFraction: irFlat
+  };
+  const gateChecks = {
+    redDcOk: Number.isFinite(redDcMedian) && redDcMedian >= 5000,
+    irDcOk: Number.isFinite(irDcMedian) && irDcMedian >= 5000,
+    redLowReturnFractionOk: redLowReturnFraction <= 0.02,
+    irLowReturnFractionOk: irLowReturnFraction <= 0.02,
+    redDcStable: redDcRelativeMad <= 0.15,
+    irDcStable: irDcRelativeMad <= 0.15,
+    redNotClipped: redClipped <= 0.001,
+    irNotClipped: irClipped <= 0.001,
+    redNotFlat: redFlat <= 0.10,
+    irNotFlat: irFlat <= 0.10,
+    crossChannelBeatAgreement: channelAgreement.f1Concordance >= 0.60,
+    enoughMatchedBeats: channelAgreement.matchedEvents >= 5
+  };
+  if (!gateChecks.redDcOk) return { ...base, ...gateDiagnostics, gateChecks, channelAgreement: channelAgreement.f1Concordance, status: 'red_optical_return_too_low' };
+  if (!gateChecks.irDcOk) return { ...base, ...gateDiagnostics, gateChecks, channelAgreement: channelAgreement.f1Concordance, status: 'ir_optical_return_too_low' };
+  if (!gateChecks.redLowReturnFractionOk || !gateChecks.irLowReturnFractionOk) return { ...base, ...gateDiagnostics, gateChecks, channelAgreement: channelAgreement.f1Concordance, status: 'optical_contact_instability' };
+  if (!gateChecks.redDcStable || !gateChecks.irDcStable) return { ...base, ...gateDiagnostics, gateChecks, channelAgreement: channelAgreement.f1Concordance, status: 'unstable_optical_baseline' };
+  if (!gateChecks.redNotClipped || !gateChecks.irNotClipped) return { ...base, ...gateDiagnostics, gateChecks, channelAgreement: channelAgreement.f1Concordance, status: 'possible_adc_saturation' };
+  if (!gateChecks.redNotFlat || !gateChecks.irNotFlat) return { ...base, ...gateDiagnostics, gateChecks, channelAgreement: channelAgreement.f1Concordance, status: 'flat_or_stale_channel' };
+  if (!gateChecks.crossChannelBeatAgreement || !gateChecks.enoughMatchedBeats) {
+    return { ...base, ...gateDiagnostics, gateChecks, channelAgreement: channelAgreement.f1Concordance, status: 'red_ir_pulse_mismatch' };
+  }
+
   const troughs = findPeaks(irFilteredOriented.map(v => -v), {
     distance: Math.max(1, Math.round(0.30 * fs)),
     prominence: Math.max(0.08 * std(irFilteredOriented), 1e-8)
@@ -673,9 +740,12 @@ function ratioOfRatios(red, ir, irFilteredOriented, peaks, fs) {
   for (let k = 1; k < troughs.length; k++) {
     const left = troughs[k - 1], right = troughs[k];
     if (right - left < Math.round(0.30 * fs)) continue;
-    const inside = peaks.filter(p => p > left && p < right);
-    if (!inside.length) continue;
-    const peak = inside.reduce((best, p) => irFilteredOriented[p] > irFilteredOriented[best] ? p : best, inside[0]);
+    const irInside = irPeaks.filter(p => p > left && p < right);
+    if (!irInside.length) continue;
+    const irPeak = irInside.reduce((best, p) => irFilteredOriented[p] > irFilteredOriented[best] ? p : best, irInside[0]);
+    const redMatches = redPeaks.filter(p => Math.abs(p - irPeak) <= Math.round(0.20 * fs));
+    if (!redMatches.length) continue;
+
     const lo = left + Math.max(1, Math.trunc(0.10 * (right - left)));
     const hi = right - Math.max(1, Math.trunc(0.10 * (right - left)));
     if (hi <= lo) continue;
@@ -692,27 +762,50 @@ function ratioOfRatios(red, ir, irFilteredOriented, peaks, fs) {
     if (Math.min(redDc, irDc, redAc, irAc) <= 0) continue;
     const redNorm = redAc / redDc;
     const irNorm = irAc / irDc;
+    // These are broad engineering plausibility gates, not clinical cutoffs.
+    if (redNorm < 0.0002 || redNorm > 0.10 || irNorm < 0.0002 || irNorm > 0.10) continue;
     const ratio = redNorm / irNorm;
-    if (Number.isFinite(ratio) && ratio > 0 && ratio < 10) {
-      rows.push({ peakIndex: peak, ratio, redAcDc: redNorm, irAcDc: irNorm,
-        redPiProxyPercent: 100 * redNorm, irPiProxyPercent: 100 * irNorm });
+    if (Number.isFinite(ratio) && ratio > 0.10 && ratio < 10) {
+      rows.push({ peakIndex: irPeak, ratio, redAcDc: redNorm, irAcDc: irNorm });
     }
   }
-  if (!rows.length) return { ratio: null, validBeats: 0, status: 'no_valid_ratio_beats' };
+
+  if (rows.length < 5) {
+    return { ...base, ...gateDiagnostics, validBeats: rows.length, gateChecks, channelAgreement: channelAgreement.f1Concordance, status: 'too_few_quality_gated_beats' };
+  }
   const ratios = rows.map(row => row.ratio);
   const center = median(ratios);
   const spread = mad(ratios, center);
-  const tolerance = Math.max(3 * spread, 0.35 * Math.abs(center), 1e-6);
-  const accepted = ratios.filter(v => Math.abs(v - center) <= tolerance);
+  const tolerance = Math.max(3 * spread, 0.25 * Math.abs(center), 1e-6);
+  const acceptedRows = rows.filter(row => Math.abs(row.ratio - center) <= tolerance);
+  const acceptedFraction = acceptedRows.length / rows.length;
+  const relativeMad = Number.isFinite(spread) && center > 0 ? spread / center : Infinity;
+  gateChecks.acceptedBeatFraction = acceptedFraction >= 0.70;
+  gateChecks.ratioStable = relativeMad <= 0.25;
+  if (!gateChecks.acceptedBeatFraction) {
+    return { ...base, ...gateDiagnostics, validBeats: rows.length, acceptedBeats: acceptedRows.length,
+      ratioMad: spread, channelAgreement: channelAgreement.f1Concordance, gateChecks,
+      status: 'too_many_ratio_outliers' };
+  }
+  if (!gateChecks.ratioStable) {
+    return { ...base, ...gateDiagnostics, validBeats: rows.length, acceptedBeats: acceptedRows.length,
+      ratioMad: spread, channelAgreement: channelAgreement.f1Concordance, gateChecks,
+      status: 'ratio_not_stable' };
+  }
+
   return {
-    ratio: accepted.length ? median(accepted) : center,
+    ...gateDiagnostics,
+    ratio: median(acceptedRows.map(row => row.ratio)),
     ratioMad: spread,
     validBeats: rows.length,
-    acceptedBeats: accepted.length,
-    redAcDcProxyPercent: median(rows.map(r => r.redPiProxyPercent)),
-    irAcDcProxyPercent: median(rows.map(r => r.irPiProxyPercent)),
+    acceptedBeats: acceptedRows.length,
+    redAcDcProxyPercent: median(acceptedRows.map(row => 100 * row.redAcDc)),
+    irAcDcProxyPercent: median(acceptedRows.map(row => 100 * row.irAcDc)),
+    channelAgreement: channelAgreement.f1Concordance,
     spo2Percent: null,
-    status: 'research_ratio_only_uncalibrated'
+    qualityEligible: true,
+    gateChecks,
+    status: 'ratio_quality_eligible_uncalibrated'
   };
 }
 
@@ -822,7 +915,7 @@ function estimateRespiratoryRate(raw, orientedFiltered, peaks, fs) {
 }
 
 export function analyzePpgWindow(redRaw, irRaw, fs = SAMPLE_RATE_SUPPORTED, options = {}) {
-  if (fs !== SAMPLE_RATE_SUPPORTED) throw new Error('M2.5.3 browser processor is configured for 100 Hz recordings.');
+  if (fs !== SAMPLE_RATE_SUPPORTED) throw new Error('M2.5.5 browser processor is configured for 100 Hz recordings.');
   if (redRaw.length !== irRaw.length) throw new Error('RED and IR windows must have equal sample counts.');
   if (redRaw.length < fs * 8) throw new Error('At least 8 seconds of PPG data are required for an HR analysis window.');
   const red = Array.from(redRaw, Number);
@@ -850,10 +943,13 @@ export function analyzePpgWindow(redRaw, irRaw, fs = SAMPLE_RATE_SUPPORTED, opti
   const selectedName = selectDetector(detectors, consensus);
   const selected = detectors[selectedName];
   const selectedPeaks = selected.peaks;
+  const redConsensus = detectorHrConsensus(redResult.detectors, CONSENSUS_TOLERANCE_BPM);
+  const redSelectedName = selectDetector(redResult.detectors, redConsensus);
+  const redSelectedPeaks = redResult.detectors[redSelectedName].peaks;
   const quality = computeQuality(ir, irResult.filtered, fs, selectedPeaks,
     selected.regularity, irResult.polarity, options.missingFraction || 0, eventAgreement);
   const oriented = irResult.filtered.map(v => v * irResult.polarity);
-  const ratio = ratioOfRatios(red, ir, oriented, selectedPeaks, fs);
+  const ratio = ratioOfRatios(red, ir, redSelectedPeaks, oriented, selectedPeaks, fs, options.contactStatus || 'GOOD');
 
   const hrFiltered = bandpassPpg(ir, 'hr');
   return {
@@ -880,11 +976,26 @@ export function analyzePpgWindow(redRaw, irRaw, fs = SAMPLE_RATE_SUPPORTED, opti
     ibiSeconds: selected.ibiSeconds,
     acDcProxyPercent: quality.acDcProxyPercent,
     ratioOfRatios: ratio.ratio,
+    ratioOfRatiosMad: ratio.ratioMad,
     redAcDcProxyPercent: ratio.redAcDcProxyPercent,
     irAcDcProxyPercent: ratio.irAcDcProxyPercent,
     spo2Percent: null,
     spo2Status: ratio.status,
+    spo2QualityEligible: ratio.qualityEligible,
+    spo2GateChecks: ratio.gateChecks,
+    spo2GateDiagnostics: {
+      redDcMedian: ratio.redDcMedian ?? null,
+      irDcMedian: ratio.irDcMedian ?? null,
+      redLowReturnFraction: ratio.redLowReturnFraction ?? null,
+      irLowReturnFraction: ratio.irLowReturnFraction ?? null,
+      redDcRelativeMad: ratio.redDcRelativeMad ?? null,
+      irDcRelativeMad: ratio.irDcRelativeMad ?? null,
+      redClippedFraction: ratio.redClippedFraction ?? null,
+      irClippedFraction: ratio.irClippedFraction ?? null
+    },
     ratioValidBeats: ratio.validBeats,
+    ratioAcceptedBeats: ratio.acceptedBeats,
+    ratioChannelAgreement: ratio.channelAgreement,
     respiratory: options.includeRespiration
       ? estimateRespiratoryRate(ir, oriented, selectedPeaks, fs)
       : { consensusRrBpm: null, status: 'not_updated', methods: {} }
@@ -940,7 +1051,7 @@ export class PpgProcessor {
     this.respirationFeatureBuffer = [];
   }
 
-  push(red, ir, sampleIndex = null) {
+  push(red, ir, sampleIndex = null, contactStatus = 'GOOD') {
     const redValue = Number(red), irValue = Number(ir);
     if (!Number.isFinite(redValue) || !Number.isFinite(irValue)) throw new Error('Non-finite PPG sample received.');
     const redFiltered = this.redDisplayFilter[1].process(this.redDisplayFilter[0].process(redValue));
@@ -961,7 +1072,7 @@ export class PpgProcessor {
         const latestSampleIndex = this.sampleIndices[this.sampleIndices.length - 1] ?? (this.redRaw.length - 1);
         const includeRespiration = this.redRaw.length >= this.fs * 30 &&
           (latestSampleIndex - this.lastRespirationAt >= this.respirationEvery);
-        const analysis = analyzePpgWindow(r, i, this.fs);
+        const analysis = analyzePpgWindow(r, i, this.fs, { contactStatus });
         if (includeRespiration) {
           // Respiratory modulation needs a much longer history than HR.
           // Re-run the ensemble on the retained 30-60 s history only every 10 s.
@@ -984,10 +1095,17 @@ export class PpgProcessor {
           selectedDetector: analysis.selectedDetector,
           acDcProxyPercent: Number.isFinite(analysis.acDcProxyPercent) ? analysis.acDcProxyPercent : null,
           ratioOfRatios: analysis.ratioOfRatios,
+          ratioOfRatiosMad: analysis.ratioOfRatiosMad,
           redAcDcProxyPercent: analysis.redAcDcProxyPercent,
           irAcDcProxyPercent: analysis.irAcDcProxyPercent,
           spo2Percent: null,
           spo2Status: analysis.spo2Status,
+          spo2QualityEligible: analysis.spo2QualityEligible,
+          spo2GateChecks: analysis.spo2GateChecks,
+          spo2GateDiagnostics: analysis.spo2GateDiagnostics,
+          ratioValidBeats: analysis.ratioValidBeats,
+          ratioAcceptedBeats: analysis.ratioAcceptedBeats,
+          ratioChannelAgreement: analysis.ratioChannelAgreement,
           respiratoryRate: this.lastMetric.respiratoryRate,
           respiratoryStatus: this.lastMetric.respiratoryStatus,
           respiratoryMethods: this.lastMetric.respiratoryMethods || {},

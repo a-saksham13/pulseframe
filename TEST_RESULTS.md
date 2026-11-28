@@ -1,33 +1,44 @@
-# M2.5.4 test results
-
-Executed on the packaged release directory.
-
-## Static checks
-
-- `node --check docs/js/app.js`: PASS
-- `node --check docs/js/processor.js`: PASS
-- `node --check docs/js/session-validation.js`: PASS
-- HTML ID audit: 56 unique IDs; no missing IDs referenced by `app.js`: PASS
+# M2.5.5 test results
 
 ## Automated tests
 
-Command:
+Run:
 
 ```bash
 npm test
 ```
 
-- Existing BLE packet / PPG processor regression suite: 22 assertions passed.
-- New session validation suite: 15 assertions passed.
-- Total: 37 assertions passed.
+Test groups:
 
-Coverage includes BLE packet decoding, HR/morphology filtering, synthetic HR and respiratory modulation, SpO2 calibration guard, invalid input guards, sample continuity, missing-sample gaps, duplicate/stale samples, protocol labels, session-summary calculations and long-stream respiratory refresh beyond 60 seconds.
+- BLE packet decoder and browser PPG processor.
+- Synthetic HR with baseline drift.
+- Synthetic respiratory modulation.
+- Long-stream respiratory refresh.
+- RED/IR ratio quality gate and no-calibration guard.
+- Sustained simultaneous optical collapse rejection.
+- Session metadata, continuity and summary diagnostics.
+- Contact baseline establishment, sustained loss, stable recovery, single-channel weakness and transient-dip debounce.
 
-## Not covered by automated tests
+All test scripts pass in the release build.
 
-- Physical BLE transmission and MAX30102 acquisition on the user's exact board.
-- Android Chrome rendering and IndexedDB behaviour on the user's phone.
-- Battery life or thermal performance.
-- Clinical accuracy of HR, respiratory rate, SpO2, SQI or perfusion-related outputs.
+## Static checks
 
-The user's M2.5.3 website was reported working. M2.5.4 requires a short on-device regression test after deployment.
+```bash
+node --check docs/js/app.js
+node --check docs/js/processor.js
+node --check docs/js/contact-monitor.js
+```
+
+All syntax checks pass.
+
+## Replay validation against supplied recordings
+
+| Recording | Contact result | Full-window HR | RED/IR ratio gate |
+|---|---|---:|---|
+| `pulseframe_finger_13.csv` | Contact loss detected at ~66.32 s; event begins at sample 6608 | Not reportable over the full recording | Blocked: optical contact instability |
+| `pulseframe_finger_13.csv` first 60 s | GOOD | 100 BPM candidate | Eligible uncalibrated R only |
+| `pulseframe_nose_14.csv` | GOOD throughout | 100 BPM candidate | Eligible uncalibrated R only |
+
+The full finger file's low-return fraction is approximately 6.5% for each channel, exceeding the provisional 2% gate. The nose recording has no low-return samples in the replayed file.
+
+These are software replays of user-provided data, not a clinical validation study.

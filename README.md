@@ -1,89 +1,67 @@
-# PulseFrame M2.5.4 — Live validation and session-context dashboard
+# PulseFrame — M2.5.5
 
-M2.5.4 builds on the M2.5.3 BLE + browser dashboard. It does **not** change the BLE packet protocol or ESP32 firmware. It adds experimental-session annotation, stronger sample continuity accounting, per-session validation summaries, and a more useful history/detail view.
+Affordable smart-eyewear PPG research prototype using a Seeed XIAO ESP32-C3, MAX30102 and an Android Chrome web dashboard over BLE.
 
-## Features in this release
+## M2.5.5 highlights
 
-- Record each session's sensor location, breathing protocol and free-text notes.
-- Protocol tags: natural breathing, controlled deep breathing, paced breathing, and other/not specified.
-- Disable location/protocol/notes controls during recording so session metadata cannot silently change mid-session.
-- Inspect sample indices one-by-one. Missing indices are counted and reset the processing window; duplicate/stale samples are counted and skipped.
-- Store packet count, missing samples and duplicate/stale sample count in session metadata.
-- Generate an end-of-session summary: median/mean candidate HR, HR range, reportable HR-window coverage, mean experimental SQI, detector-consensus coverage, respiratory consensus count, and sample-integrity percentage.
-- Show protocol and notes in session details, plus stored waveform and candidate-HR timeline.
-- Export a session's raw samples as CSV and session metadata/metrics as JSON.
-- Analytics now include reportable HR-window coverage and sample-integrity percentage.
-- Service-worker cache version bumped to M2.5.4.
+- Optical-contact monitor with debounced contact loss and single-channel weak-return states.
+- HR and SpO2-ratio eligibility are tracked separately for every stored sample.
+- RED/IR ratio-of-ratios has additional low-return, DC-stability, clipping, flatness, cross-channel beat and ratio-stability gates.
+- `spo2Percent` remains null: no saturation calibration is included.
+- Session history includes contact events, invalid sample counts, detector summaries, ratio-gate outcomes and location comparison.
+- No ESP32 firmware or BLE protocol update is required from M2.5.4/M2.5.3.
 
-## Hardware / firmware
+## Hardware
 
-Use the same XIAO ESP32-C3 + MAX30102 wiring and M2.5.3-compatible BLE firmware:
+- Seeed XIAO ESP32-C3
+- MAX30102 module
+- 3V3, GND, D4/SDA and D5/SCL wiring
+- External antenna fitted to the XIAO ESP32-C3 for BLE testing
 
-| XIAO ESP32-C3 | MAX30102 |
-|---|---|
-| 3V3 | VIN/VCC |
-| GND | GND |
-| D4 | SDA |
-| D5 | SCL |
+## Deploy the web dashboard
 
-No firmware reflash is required when upgrading from M2.5.3 if the existing BLE firmware is working.
+1. Replace the files in your existing GitHub repository with this release, keeping the directory structure.
+2. Keep GitHub Pages configured to deploy from the existing GitHub Actions workflow.
+3. Push the changes to the deployment branch.
+4. Wait for the Pages workflow to complete.
+5. Open the HTTPS site in Chrome on Android and reload it. The service-worker cache name has changed to `pulseframe-static-v6-m2-5-5`.
+6. Connect to the existing `PulseFrame` BLE device. The BLE service UUIDs and packet format have not changed.
 
-## Deploy website update
+Existing IndexedDB sessions remain in the same database and object stores. New session details include additional diagnostic fields; older sessions without these fields remain viewable.
 
-The GitHub Pages source remains the `docs/` directory, deployed with the included GitHub Actions workflow.
-
-1. Extract this ZIP.
-2. Replace the contents of your existing PulseFrame repository with the contents of this release, preserving folder structure.
-3. Commit and push to the branch configured by `.github/workflows/pages.yml` (normally `main`).
-4. Wait for the GitHub Pages workflow to finish.
-5. Open the same HTTPS URL in Chrome on Android.
-6. Reload the page. The service-worker cache name changed to `pulseframe-static-v4-m2-5-4`, which causes the old static cache to be replaced.
-
-Existing IndexedDB session records are preserved. The database schema did not change; new metadata fields are added to newly created session records. Older sessions are still displayed, with missing protocol information shown as `Other / not specified`.
-
-## Recording sessions
-
-On the Live tab, select:
-
-- **Sensor location** — nose, temple, ear, finger or other.
-- **Recording protocol** — choose the breathing/activity condition that best describes the trial.
-- **Session notes** — optional notes about posture, sensor placement, movement or experimental procedure.
-
-Then connect, start recording and stop when finished. The protocol and notes are saved with the session. The session detail view reports missing/duplicate samples, candidate-HR window coverage and other engineering summaries.
-
-### Interpreting validation summaries
-
-- **Candidate HR** is an experimental PPG-derived estimate, not a clinical heart-rate measurement.
-- **Reportable HR-window coverage** is the share of processor windows where the current quality/consensus gates allowed an HR value to be displayed. It is not a measure of clinical accuracy.
-- **Sample integrity** is `received / (received + missing)`. Duplicate/stale samples are counted separately.
-- **Experimental SQI** is an engineering heuristic and is not clinically validated.
-- **Respiratory consensus windows** are research estimates only; they require external reference validation.
-- **RED/IR ratio** is not SpO2. No calibrated SpO2 output is generated.
-
-## Run tests locally
+## Run automated tests
 
 Requires Node.js 18+.
 
-```powershell
+```bash
 npm test
+node --check docs/js/app.js
+node --check docs/js/processor.js
+node --check docs/js/contact-monitor.js
 ```
 
-The tests cover BLE packet decoding, signal-processing behaviour, synthetic HR/respiration cases, calibration guards, sample-index continuity and session-summary calculations.
+## Re-run contact monitor against CSVs
 
-## Included exploratory breathing analysis
+The CSV must contain `sample_index`, `red` and `ir` columns.
 
-`analysis/input/` contains the two recordings supplied for the breathing comparison. `analysis/analyze_breathing_trials.py` regenerates the respiratory-feature plots and CSV summary. This experiment is descriptive and does not validate respiratory-rate accuracy; the exact breath timing/rate was not independently recorded.
-
-```powershell
-py -m pip install numpy pandas scipy matplotlib
-py analysis/analyze_breathing_trials.py
+```bash
+node analysis/replay_recordings.mjs path/to/finger.csv path/to/nose.csv
 ```
 
-## Project status
+The script prints one JSON line per recording, including contact transitions and research ratio eligibility.
 
-- BLE transport: unchanged from M2.5.3.
-- Live HR and research indicators: unchanged processing algorithm from M2.5.3.
-- Session metadata, sample continuity and validation summaries: updated in M2.5.4.
-- Physical Android regression test: must be performed after deploying this release; static checks and automated tests do not substitute for an on-device test.
+## Comparator and reference observations
 
-Research prototype only. Not a medical device and not for diagnosis or treatment decisions.
+The NoiseFit Endeavour Pro is documented by its manufacturer as supporting HR and SpO2. PulseFrame treats its readings as a secondary consumer-wearable comparator only, not a clinical reference or SpO2 calibration source. Manufacturer troubleshooting notes that fit, optical obstruction, sweat and temperature can affect readings. See `NOISEFIT_COMPARATOR.md`.
+
+No external-reference observation entry screen has been added to PulseFrame, as requested. External comparator notes remain in the experiment documentation rather than the live app.
+
+## Important limitations
+
+- HR/SQI are experimental and not clinically validated.
+- RED/IR ratio is not SpO2. No `R -> SpO2` calibration exists in this release.
+- Respiratory-rate estimates are research outputs.
+- Contact/ratio gates are provisional engineering thresholds for the current module and mounting conditions.
+- The NoiseFit Endeavour Pro is a consumer comparator, not a clinical reference device.
+
+See `M2_5_5_RELEASE_NOTES.md`, `QUALITY_GATING_M2_5_5.md`, `NOISEFIT_COMPARATOR.md` and `TEST_RESULTS.md`.

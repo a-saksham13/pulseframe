@@ -133,3 +133,29 @@ select { border:1px solid var(--line); border-radius:9px; padding:9px 28px 9px 1
   .form-row select { width:100%; }
   .detail-chart-heading { align-items:flex-start; flex-direction:column; gap:2px; }
 }
+
+
+/* M2.5.5 optical contact and diagnostic history */
+.metric-card.contact-bad { border-color:#e9b2b5; background:#fff5f5; }
+.metric-card.contact-bad .metric-value { color:#b8444f; }
+.metric-card.contact-warn { border-color:#e8d4a5; background:#fffbef; }
+.metric-card.contact-warn .metric-value { color:#a87918; }
+.event-list { display:grid; gap:7px; margin:8px 0 14px; }
+.event-row { display:flex; justify-content:space-between; gap:12px; padding:9px 11px; border:1px solid var(--line); border-radius:9px; background:#fbfcfd; font-size:10px; color:var(--muted); }
+.event-row strong { color:var(--ink); font-size:10px; }
+.event-row.event-bad { border-color:#efc7c9; background:#fff7f7; }
+.event-row.event-warn { border-color:#eee0bb; background:#fffdf5; }
+
+.comparison-table { width:100%; border-collapse:collapse; font-size:10px; }
+.comparison-table th, .comparison-table td { padding:9px 7px; border-bottom:1px solid var(--line); text-align:left; white-space:nowrap; }
+.comparison-table th { color:var(--muted); font-size:9px; letter-spacing:.3px; }
+.comparison-table td { color:var(--ink); font-variant-numeric:tabular-nums; }
+.comparison-table tr:last-child td { border-bottom:0; }
+@media (max-width:560px) { .comparison-table { font-size:9px; } .comparison-table th, .comparison-table td { padding:8px 4px; } }
+
+/* M2.5.5 refinements */
+.comparison-scroll { overflow-x:auto; max-width:100%; }
+.metric-card.contact-bad { border-color:#e9b2b5; background:#fff5f5; }
+.metric-card.contact-bad .metric-value { color:#b8444f; }
+.metric-card.contact-warn { border-color:#e8d4a5; background:#fffbef; }
+.metric-card.contact-warn .metric-value { color:#a87918; }

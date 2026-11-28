@@ -121,5 +121,48 @@ console.log('Synthetic 15 breaths/min respiratory modulation: PASS', {
   status: respiratoryMetric.respiratoryStatus
 });
 console.log('Long-stream respiratory refresh beyond 60 s: PASS');
+
+// SpO2 ratio is exposed only when both channels pass the engineering quality gates.
+const gateN = 3000;
+const gateRed = [], gateIr = [];
+for (let i = 0; i < gateN; i++) {
+  const t = i / 100;
+  const pulse = Math.sin(2 * Math.PI * 1.2 * t) + 0.18 * Math.sin(2 * Math.PI * 2.4 * t);
+  gateRed.push(100000 + 60 * pulse + 100 * Math.sin(2 * Math.PI * 0.08 * t));
+  gateIr.push(110000 + 100 * pulse + 130 * Math.sin(2 * Math.PI * 0.08 * t));
+}
+const gatedGood = analyzePpgWindow(gateRed, gateIr, 100);
+assert.equal(gatedGood.spo2QualityEligible, true);
+assert.ok(Number.isFinite(gatedGood.ratioOfRatios));
+assert.equal(gatedGood.spo2Percent, null, 'quality eligibility must not be converted into saturation');
+assert.equal(gatedGood.spo2Status, 'ratio_quality_eligible_uncalibrated');
+
+const redWeak = analyzePpgWindow(gateRed.map(v => v - 99000), gateIr, 100);
+assert.equal(redWeak.ratioOfRatios, null);
+assert.equal(redWeak.spo2QualityEligible, false);
+assert.equal(redWeak.spo2Status, 'red_optical_return_too_low');
+
+const contactBlocked = analyzePpgWindow(gateRed, gateIr, 100, { contactStatus: 'RED_CHANNEL_WEAK' });
+assert.equal(contactBlocked.ratioOfRatios, null);
+assert.equal(contactBlocked.spo2Status, 'red_channel_weak');
+
 console.log('Calibration guard (no SpO2 percentage): PASS');
+
+// A sustained dual-channel collapse near the end of a recording must block
+// the RED/IR ratio even when the whole-window medians remain high.
+const tailDropRed = gateRed.map((v, i) => i >= 2700 ? 700 : v);
+const tailDropIr = gateIr.map((v, i) => i >= 2700 ? 500 : v);
+const gatedDropout = analyzePpgWindow(tailDropRed, tailDropIr, 100);
+assert.equal(gatedDropout.spo2QualityEligible, false);
+assert.equal(gatedDropout.ratioOfRatios, null);
+assert.equal(gatedDropout.spo2Status, 'optical_contact_instability');
+assert.equal(gatedDropout.spo2GateChecks.redLowReturnFractionOk, false);
+assert.ok(gatedDropout.spo2GateDiagnostics.redLowReturnFraction > 0.02);
+assert.ok(gatedDropout.spo2GateDiagnostics.irLowReturnFraction > 0.02);
+console.log('Sustained dual-channel contact-collapse SpO2 gate: PASS');
+
+// A single weak optical channel must prevent a calibrated SpO2 output.
+const redSaturation = analyzePpgWindow(gateRed.map(v => Math.min(262143, v + 180000)), gateIr, 100);
+assert.equal(redSaturation.spo2Percent, null);
+
 console.log('Invalid input and sample-rate guards: PASS');
