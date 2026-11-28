@@ -4,7 +4,9 @@ import {
   MotionProcessor,
   normalizeImuPayload,
   associateNearestMotionSample,
-  GLOBAL_MOTION_BASELINE
+  GLOBAL_MOTION_BASELINE,
+  MOTION_CALIBRATION_CONFIG,
+  hasFutureMotionBracket
 } from '../docs/js/motion.js';
 
 function makeImuPacket({ elapsedMs = 40, ax = -12, ay = 34, az = 1001, gx = -25, gy = 120, gz = 0 } = {}) {
@@ -31,9 +33,9 @@ function stationarySample(i) {
     axMg: 1.4 * Math.sin(2 * Math.PI * 0.3 * t),
     ayMg: 1.1 * Math.cos(2 * Math.PI * 0.2 * t),
     azMg: 1000 + 1.5 * Math.sin(2 * Math.PI * 0.4 * t),
-    gxDps: 0.045 * Math.sin(t),
-    gyDps: 0.04 * Math.cos(t),
-    gzDps: 0.025 * Math.sin(0.7 * t)
+    gxDps: 0.45 * Math.sin(2 * Math.PI * 3 * t),
+    gyDps: 0.30 * Math.cos(2 * Math.PI * 2 * t),
+    gzDps: 0.20 * Math.sin(2 * Math.PI * 4 * t)
   };
 }
 
@@ -116,7 +118,13 @@ assert.throws(() => decodePpgSyncPacket(badSyncVersion), /Unsupported PPG sync/)
 
 // Global fallback is grounded in the user's stationary Phase-3 reference session.
 assert.equal(GLOBAL_MOTION_BASELINE.stationaryAccelLimitMg, 5.0);
-assert.equal(GLOBAL_MOTION_BASELINE.stationaryGyroLimitDps, 0.25);
+assert.equal(GLOBAL_MOTION_BASELINE.stationaryGyroLimitDps, 0.85);
+assert.equal(MOTION_CALIBRATION_CONFIG.maxGyroP90Dps, 0.55);
+assert.equal(MOTION_CALIBRATION_CONFIG.adaptiveMadMultiplier, 5);
+assert.equal(hasFutureMotionBracket(1000, 1021), false);
+assert.equal(hasFutureMotionBracket(1000, 1022), true);
+assert.equal(hasFutureMotionBracket(1000, null), false);
+assert.equal(hasFutureMotionBracket(1000, null, 22, true), true);
 
 // Per-session stationary calibration: 5 seconds at 25 Hz = 125 samples.
 const rest = new MotionProcessor(25);
@@ -128,6 +136,7 @@ assert.ok(restMetric.calibrationProgress >= 1);
 for (let i = 125; i < 225; i++) restMetric = rest.push(stationarySample(i));
 assert.equal(restMetric.state, 'STATIONARY');
 assert.ok(restMetric.motionScore >= 0 && restMetric.motionScore <= 100);
+assert.ok(restMetric.stationaryGyroLimitDps > 0.12);
 
 // Gentle movement above the calibrated stationary baseline is now visible.
 const head = new MotionProcessor(25);
@@ -156,7 +165,7 @@ for (let i = 0; i < 125; i++) rejectedMetric = rejected.push(walkingSample(i));
 assert.equal(rejectedMetric.baselineStatus, 'BASELINE_REJECTED');
 assert.equal(rejectedMetric.baseline.source, 'global_phase3_fallback');
 assert.equal(rejectedMetric.stationaryAccelLimitMg, 5.0);
-assert.equal(rejectedMetric.stationaryGyroLimitDps, 0.25);
+assert.equal(rejectedMetric.stationaryGyroLimitDps, 0.85);
 
 // Stale timestamps are rejected and resetWindow preserves a valid baseline.
 const duplicate = rest.push({
@@ -198,4 +207,4 @@ assert.equal(nearest.timeDeltaMs, -12);
 assert.equal(nearest.absoluteTimeDeltaMs, 12);
 assert.equal(associateNearestMotionSample(4500, motionHistory, 120), null);
 
-console.log('M3.0.2 IMU/motion tests passed: calibration, fallback, classification, sync decode and temporal association.');
+console.log('M3.0.3 IMU/motion tests passed: calibration, fallback, classification, sync decode and temporal association.');

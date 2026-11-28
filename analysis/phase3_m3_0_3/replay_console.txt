@@ -1,0 +1,8 @@
+25 finger/rest: baseline=CALIBRATED, thresholds=5.00mg/0.812dps, states={"CALIBRATING":124,"STATIONARY":1520}, nearest align=99.9%
+26 finger/head_movement: baseline=CALIBRATED, thresholds=5.00mg/0.494dps, states={"CALIBRATING":124,"STATIONARY":769,"LOW_LEVEL_MOTION":778}, nearest align=99.9%
+27 finger/walking: baseline=BASELINE_REJECTED, thresholds=5.00mg/0.850dps, states={"CALIBRATING":124,"LOW_LEVEL_MOTION":3,"GENERAL_MOTION":469,"WALKING_LIKE":1141,"WARMING_UP":116}, nearest align=99.8%
+28 finger/recovery: baseline=CALIBRATED, thresholds=5.00mg/0.130dps, states={"CALIBRATING":124,"STATIONARY":1356,"LOW_LEVEL_MOTION":46}, nearest align=99.9%
+29 nose/rest: baseline=CALIBRATED, thresholds=5.00mg/0.670dps, states={"CALIBRATING":124,"STATIONARY":855,"LOW_LEVEL_MOTION":77}, nearest align=100.0%
+30 nose/head_movement: baseline=BASELINE_REJECTED, thresholds=5.00mg/0.850dps, states={"CALIBRATING":124,"GENERAL_MOTION":1010,"WALKING_LIKE":78}, nearest align=99.9%
+31 nose/walking: baseline=BASELINE_REJECTED, thresholds=5.00mg/0.850dps, states={"CALIBRATING":124,"WALKING_LIKE":1321,"GENERAL_MOTION":294}, nearest align=99.9%
+32 nose/recovery: baseline=BASELINE_REJECTED, thresholds=5.00mg/0.850dps, states={"CALIBRATING":124,"LOW_LEVEL_MOTION":779,"WARMING_UP":823}, nearest align=99.8%

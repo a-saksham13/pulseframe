@@ -1,4 +1,4 @@
-const CACHE_NAME = 'pulseframe-static-v10-m3-0-2';
+const CACHE_NAME = 'pulseframe-static-v11-m3-0-3';
 const STATIC_ASSETS = [
   './',
   './index.html',

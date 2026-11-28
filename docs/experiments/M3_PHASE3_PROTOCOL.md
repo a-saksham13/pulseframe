@@ -1,4 +1,4 @@
-# Phase 3 — Motion-aware PPG experiment protocol (M3.0.2)
+# Phase 3 — Motion-aware PPG experiment protocol (M3.0.3)
 
 ## Purpose
 
@@ -8,19 +8,19 @@ Measure IMU motion alongside PPG and investigate how head/frame movement relates
 
 - PPG: nominal 100 Hz, RED + IR.
 - IMU: nominal 25 Hz, 3-axis acceleration and 3-axis angular rate.
-- M3.0.2 sends the first PPG sample's elapsed timestamp on the same ESP32 stream clock used by IMU samples. The browser uses it for coarse motion/PPG association; this is not a precision synchronization scheme and must not be used for PTT claims.
+- M3.0.2 introduced a first-PPG-sample timestamp on the same ESP32 stream clock used by IMU samples. M3.0.3 defers association until an IMU sample at least 22 ms after the PPG timestamp has arrived, then chooses the nearest IMU sample within ±65 ms. This reduces past-only association bias from asynchronous BLE notifications. It remains coarse software association, not precision synchronization, and must not be used for PTT claims.
 
 ## Session baseline calibration
 
 At the beginning of every recording, the first 5 seconds of IMU samples are used for a stationary baseline calibration. The user should put on/secure the glasses, begin the recording while seated or otherwise stationary, and keep their head and frame still during these first 5 seconds. Begin the requested activity only after this calibration period.
 
-The global fallback values are seeded from the supplied Phase-3 Session 17 resting recording:
+The global fallback values are seeded from the stationary Phase-3 Sessions 17, 25 and 29 recordings:
 
 - 1-second dynamic acceleration RMS p95: approximately 3.04 mg.
-- 1-second dynamic gyro RMS p95: approximately 0.132 °/s.
-- Conservative fallback stationary limits: 5.0 mg and 0.25 °/s.
+- The pooled resting 1-second dynamic gyro RMS p95 is approximately 0.707 °/s.
+- Conservative fallback stationary limits: 5.0 mg and 0.85 °/s.
 
-A session calibration is accepted only if the p90 across its five 1-second calibration blocks is no greater than 6 mg acceleration and 0.30 °/s gyroscope variation. If it fails, PulseFrame retains the global fallback thresholds and marks the baseline `BASELINE_REJECTED`. A data gap during calibration restarts the 5-second calibration.
+A session calibration is accepted only if the p90 across its five 1-second calibration blocks is no greater than 6 mg acceleration and 0.55 °/s gyroscope variation. If it fails, PulseFrame retains the global fallback limits (5.0 mg and 0.85 °/s) and marks the baseline `BASELINE_REJECTED`. For an accepted calibration, limits are adapted from the session median and MAD: acceleration uses `max(5.0 mg, median + max(5×MAD, 1.0 mg))`; gyroscope uses `max(0.12 °/s, median + max(5×MAD, 0.05 °/s))`. A data gap during calibration restarts the 5-second calibration; a gap after calibration resets the feature window but preserves the accepted baseline.
 
 These global values are project/device starting thresholds derived from one resting recording; they are not universal human constants. Per-session calibration accommodates differences in board mounting, frame fit, orientation, and individual stillness.
 
@@ -78,12 +78,12 @@ The activity condition is the user-entered experiment label. The app's motion st
 3. Do PPG quality, detector agreement, optical contact or reportable-HR-window coverage change during higher-motion periods?
 4. Does PPG quality recover during recovery?
 5. Are results repeatable across repeated trials?
-6. What fraction of PPG samples receive a nearby IMU feature within the 120 ms association tolerance?
+6. What fraction of PPG samples receive a nearby IMU feature within the 65 ms association tolerance?
 
 ## Interpretation limits
 
 - Motion labels and score are experimental heuristics, not validated activity recognition.
 - High motion does not automatically invalidate PPG; first inspect the empirical relationship between motion and signal quality.
-- The global fallback baseline is derived from one resting recording and is not a universal constant; session calibration is preferred when accepted.
+- The global fallback is derived from three supplied resting recordings and is not a universal constant; session calibration is preferred when accepted.
 - Shared ESP32 elapsed time supports coarse Phase-3 correlation only. PPG time is reconstructed from the first PPG FIFO sample timestamp and nominal 100 Hz sample index. This is not suitable for precision PTT.
 - PPG-derived HR, SQI and respiratory estimates remain experimental. RED/IR ratio is not calibrated SpO₂.

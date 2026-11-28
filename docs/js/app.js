@@ -6,13 +6,16 @@ import {
 } from './database.js';
 import { PpgProcessor } from './processor.js';
 import { ContactMonitor, CONTACT_STATUS } from './contact-monitor.js';
-import { MotionProcessor, normalizeImuPayload, associateNearestMotionSample } from './motion.js';
+import { MotionProcessor, normalizeImuPayload, associateNearestMotionSample, hasFutureMotionBracket } from './motion.js';
 import { drawWaveform, drawTrend } from './charts.js';
 import { protocolLabel, inspectSampleIndex, summarizeSession } from './session-validation.js';
 
 const SAMPLE_RATE = 100;
 const DISPLAY_SAMPLES = 600;
 const PERSIST_CHUNK_SIZE = 250;
+const IMU_FUTURE_WAIT_MS = 22;
+const IMU_ASSOCIATION_TIMEOUT_MS = 250;
+const MAX_PPG_IMU_ASSOCIATION_MS = 65;
 
 const $ = id => document.getElementById(id);
 const state = {
@@ -26,6 +29,9 @@ const state = {
   pendingPpgPacketsBeforeSync: [],
   pendingSamples: [],
   pendingImuSamples: [],
+  pendingPpgMotionAssociations: [],
+  pendingPpgMetricAssociations: [],
+  latestImuElapsedMs: null,
   nextChunkNo: 0,
   writeQueue: Promise.resolve(),
   processor: new PpgProcessor(SAMPLE_RATE),
@@ -213,7 +219,10 @@ function processImuPacket(packet) {
           state.motionProcessor.resetWindow();
         }
         state.lastMotionMetric = null;
-        state.motionHistory = [];
+        // Keep timestamped IMU history across a short gap. The motion feature
+        // window is reset, but retaining samples on both sides lets queued PPG
+        // samples select the nearest real IMU timestamp instead of losing all
+        // neighbouring context. The gap is still recorded as an integrity event.
         state.imuDisplayAccel = [];
         state.imuDisplayGyro = [];
         scheduleMotionChart();
@@ -221,6 +230,7 @@ function processImuPacket(packet) {
       }
     }
     state.imuLastElapsedMs = sample.elapsedMs;
+    state.latestImuElapsedMs = sample.elapsedMs;
 
     const motion = state.motionProcessor.push({
       elapsedMs: sample.elapsedMs,
@@ -277,7 +287,12 @@ function processImuPacket(packet) {
       gyroDynamicRmsDps: motion.gyroDynamicRmsDps,
       baselineStatus: motion.baselineStatus
     });
-    if (state.motionHistory.length > 256) state.motionHistory.shift();
+    if (state.motionHistory.length > 512) state.motionHistory.shift();
+
+    // Delay PPG/IMU association until a future 25 Hz sample has arrived. This
+    // avoids the systematic past-only bias caused by asynchronous BLE event
+    // delivery (PPG=100 Hz, IMU=25 Hz).
+    flushPendingPpgMotionAssociations(false);
 
     if (Number.isFinite(motion.motionScore)) {
       state.activeSession.motionScoreSum = (state.activeSession.motionScoreSum || 0) + motion.motionScore;
@@ -312,6 +327,79 @@ function processImuPacket(packet) {
   }
 }
 
+function applyMotionAssociation(targetElapsedMs, target, kind) {
+  const session = state.activeSession;
+  const canAlign = Boolean(
+    session?.imuAvailable &&
+    session?.ppgSyncReceived &&
+    session?.ppgImuAlignmentStatus === 'firmware_shared_stream_clock_v1'
+  );
+  const associated = canAlign
+    ? associateNearestMotionSample(targetElapsedMs, state.motionHistory, MAX_PPG_IMU_ASSOCIATION_MS)
+    : null;
+  const ageMs = associated ? Math.abs(associated.timeDeltaMs) : null;
+
+  if (kind === 'sample') {
+    target.motionElapsedMs = associated?.elapsedMs ?? null;
+    target.motionAgeMs = ageMs;
+    target.motionTimeDeltaMs = associated?.timeDeltaMs ?? null;
+    target.motionScore = Number.isFinite(associated?.motionScore) ? associated.motionScore : null;
+    target.motionState = associated?.motionState || null;
+    target.motionAssociationStatus = associated ? 'MATCHED' : (canAlign ? 'NO_NEARBY_IMU' : 'NOT_AVAILABLE');
+  } else {
+    target.motionScore = Number.isFinite(associated?.motionScore) ? associated.motionScore : null;
+    target.motionState = associated?.motionState || (canAlign ? 'IMU_NOT_ALIGNED' : 'IMU_NOT_AVAILABLE');
+    target.motionElapsedMs = associated?.elapsedMs ?? null;
+    target.motionAgeMs = ageMs;
+    target.motionTimeDeltaMs = associated?.timeDeltaMs ?? null;
+    target.accelDynamicRmsMg = associated?.accelDynamicRmsMg ?? null;
+    target.gyroDynamicRmsDps = associated?.gyroDynamicRmsDps ?? null;
+    target.motionAssociationStatus = associated ? 'MATCHED' : (canAlign ? 'NO_NEARBY_IMU' : 'NOT_AVAILABLE');
+  }
+
+  if (canAlign) {
+    if (associated) {
+      session.alignedPpgSamples = (session.alignedPpgSamples || 0) + (kind === 'sample' ? 1 : 0);
+      if (kind === 'sample') {
+        session.motionAssociationAgeSumMs = (session.motionAssociationAgeSumMs || 0) + ageMs;
+        session.motionAssociationAgeCount = (session.motionAssociationAgeCount || 0) + 1;
+        session.motionAssociationAgeMaxMs = Math.max(session.motionAssociationAgeMaxMs || 0, ageMs);
+      }
+    } else if (kind === 'sample') {
+      session.unalignedPpgSamples = (session.unalignedPpgSamples || 0) + 1;
+    }
+  }
+}
+
+function flushPendingPpgMotionAssociations(force = false) {
+  if (!state.activeSession) return;
+  const latest = state.latestImuElapsedMs;
+
+  while (state.pendingPpgMotionAssociations.length) {
+    const item = state.pendingPpgMotionAssociations[0];
+    const hasFutureBracket = hasFutureMotionBracket(item.elapsedMs, latest, IMU_FUTURE_WAIT_MS, force);
+    const timedOut = Number.isFinite(item.queuedAtPerfMs) && performance.now() - item.queuedAtPerfMs >= IMU_ASSOCIATION_TIMEOUT_MS;
+    if (!force && !hasFutureBracket && !timedOut) break;
+    state.pendingPpgMotionAssociations.shift();
+    applyMotionAssociation(item.elapsedMs, item.row, 'sample');
+    state.pendingSamples.push(item.row);
+  }
+
+  while (state.pendingPpgMetricAssociations.length) {
+    const item = state.pendingPpgMetricAssociations[0];
+    const hasFutureBracket = hasFutureMotionBracket(item.elapsedMs, latest, IMU_FUTURE_WAIT_MS, force);
+    const timedOut = Number.isFinite(item.queuedAtPerfMs) && performance.now() - item.queuedAtPerfMs >= IMU_ASSOCIATION_TIMEOUT_MS;
+    if (!force && !hasFutureBracket && !timedOut) break;
+    state.pendingPpgMetricAssociations.shift();
+    applyMotionAssociation(item.elapsedMs, item.metric, 'metric');
+    state.activeSession.metrics.push(item.metric);
+  }
+
+  if (state.pendingSamples.length >= PERSIST_CHUNK_SIZE || state.pendingImuSamples.length >= 64) {
+    flushSamples();
+  }
+}
+
 function processPpgSync(sync) {
   if (!state.recording || !state.activeSession || !Number.isFinite(sync?.firstSampleElapsedMs)) return;
   if (state.ppgSyncReceived) return;
@@ -321,7 +409,7 @@ function processPpgSync(sync) {
   state.activeSession.ppgImuAlignmentStatus = 'firmware_shared_stream_clock_v1';
   state.activeSession.ppgSyncReceived = true;
   state.activeSession.ppgSyncSource = sync.source || 'notification';
-  setText('recordingNote', `PPG/IMU shared clock established · first PPG sample at ${(sync.firstSampleElapsedMs / 1000).toFixed(3)} s. Keep the glasses/head still for the first 5 seconds while the motion baseline calibrates.`);
+  setText('recordingNote', `PPG/IMU shared clock established · first PPG sample at ${(sync.firstSampleElapsedMs / 1000).toFixed(3)} s. Keep the glasses/head still for the first 5 seconds while the session baseline calibrates.`);
   const pending = state.pendingPpgPacketsBeforeSync.splice(0);
   for (const packet of pending) processPacket(packet);
 }
@@ -568,18 +656,7 @@ function processPacket(packet) {
 
     const ppgElapsedMs = ppgElapsedMsForSample(sample.sampleIndex);
     const ppgTimeSeconds = ppgElapsedMs / 1000;
-    // Both modalities now use the firmware stream clock. Match the nearest
-    // IMU feature within 120 ms (three nominal 25 Hz periods); retain signed
-    // offset so offline analysis can inspect residual alignment.
-    const sharedClockTrusted = state.activeSession.ppgImuAlignmentStatus === 'firmware_shared_stream_clock_v1'
-      && state.activeSession.ppgSyncReceived === true;
-    const associatedMotion = sharedClockTrusted
-      ? associateNearestMotionSample(ppgElapsedMs, state.motionHistory, 120)
-      : null;
-    const motionAgeMs = associatedMotion ? Math.abs(associatedMotion.timeDeltaMs) : null;
-    if (associatedMotion) state.activeSession.alignedPpgSamples = (state.activeSession.alignedPpgSamples || 0) + 1;
-    else state.activeSession.unalignedPpgSamples = (state.activeSession.unalignedPpgSamples || 0) + 1;
-    state.pendingSamples.push({
+    const ppgRow = {
       sampleIndex: sample.sampleIndex,
       timeSeconds: ppgTimeSeconds,
       relativeTimeSeconds: sample.sampleIndex / SAMPLE_RATE,
@@ -589,12 +666,20 @@ function processPacket(packet) {
       contactStatus: contact.status,
       validForHr,
       validForSpo2,
-      motionElapsedMs: associatedMotion?.elapsedMs ?? null,
-      motionAgeMs,
-      motionTimeDeltaMs: associatedMotion?.timeDeltaMs ?? null,
-      motionScore: Number.isFinite(associatedMotion?.motionScore) ? associatedMotion.motionScore : null,
-      motionState: associatedMotion?.motionState || null
-    });
+      motionElapsedMs: null,
+      motionAgeMs: null,
+      motionTimeDeltaMs: null,
+      motionScore: null,
+      motionState: null,
+      motionAssociationStatus: 'PENDING'
+    };
+    if (state.activeSession.imuAvailable && state.activeSession.ppgSyncReceived) {
+      state.pendingPpgMotionAssociations.push({ elapsedMs: ppgElapsedMs, row: ppgRow, queuedAtPerfMs: performance.now() });
+      flushPendingPpgMotionAssociations(false);
+    } else {
+      applyMotionAssociation(ppgElapsedMs, ppgRow, 'sample');
+      state.pendingSamples.push(ppgRow);
+    }
     state.activeSession.sampleCount++;
 
     if (processed.metric) {
@@ -628,15 +713,22 @@ function processPacket(packet) {
         respiratoryRate: processed.metric.respiratoryRate,
         respiratoryStatus: processed.metric.respiratoryStatus,
         respiratoryMethods: processed.metric.respiratoryMethods || {},
-        motionScore: Number.isFinite(associatedMotion?.motionScore) ? associatedMotion.motionScore : null,
-        motionState: associatedMotion?.motionState || 'IMU_NOT_READY',
-        motionElapsedMs: associatedMotion?.elapsedMs ?? null,
-        motionAgeMs,
-        motionTimeDeltaMs: associatedMotion?.timeDeltaMs ?? null,
-        accelDynamicRmsMg: associatedMotion?.accelDynamicRmsMg ?? null,
-        gyroDynamicRmsDps: associatedMotion?.gyroDynamicRmsDps ?? null
+        motionScore: null,
+        motionState: 'PENDING',
+        motionElapsedMs: null,
+        motionAgeMs: null,
+        motionTimeDeltaMs: null,
+        accelDynamicRmsMg: null,
+        gyroDynamicRmsDps: null,
+        motionAssociationStatus: 'PENDING'
       };
-      state.activeSession.metrics.push(metric);
+      if (state.activeSession.imuAvailable && state.activeSession.ppgSyncReceived) {
+        state.pendingPpgMetricAssociations.push({ elapsedMs: ppgElapsedMs, metric, queuedAtPerfMs: performance.now() });
+        flushPendingPpgMotionAssociations(false);
+      } else {
+        applyMotionAssociation(ppgElapsedMs, metric, 'metric');
+        state.activeSession.metrics.push(metric);
+      }
       updateMetricUi({ ...processed.metric, contactStatus: contact.status, contactReason: contact.reason });
     }
 
@@ -727,6 +819,9 @@ async function startRecording() {
     imuSampleCount: 0,
     alignedPpgSamples: 0,
     unalignedPpgSamples: 0,
+    motionAssociationAgeSumMs: 0,
+    motionAssociationAgeCount: 0,
+    motionAssociationAgeMaxMs: 0,
     imuMissingSamples: 0,
     imuDuplicateSamples: 0,
     imuInvalidSamples: 0,
@@ -745,9 +840,9 @@ async function startRecording() {
     spo2InvalidSamples: 0,
     signalEvents: [],
     metrics: [],
-    firmware: 'PulseFrame ESP32-C3 BLE firmware M3.0.2 (PPG v1 + IMU v1 + PPG stream sync v1)',
-    processing: 'PulseFrame JS M2.5.5 PPG pipeline + M3.0.2 shared-clock PPG/IMU alignment + 5 s stationary baseline calibration + experimental motion classifier; motion labels do not automatically invalidate PPG',
-    appVersion: 'M3.0.2'
+    firmware: 'PulseFrame ESP32-C3 BLE firmware M3.0.3 (PPG v1 + IMU v1 + PPG stream sync v1)',
+    processing: 'PulseFrame JS M2.5.5 PPG pipeline + M3.0.3 deferred shared-clock PPG/IMU association + session-adaptive 5 s baseline calibration + experimental motion classifier; motion labels do not automatically invalidate PPG',
+    appVersion: 'M3.0.3'
   };
 
   state.activeSession = session;
@@ -764,6 +859,9 @@ async function startRecording() {
   }
   state.pendingSamples = [];
   state.pendingImuSamples = [];
+  state.pendingPpgMotionAssociations = [];
+  state.pendingPpgMetricAssociations = [];
+  state.latestImuElapsedMs = null;
   state.nextChunkNo = 0;
   state.writeQueue = Promise.resolve();
   state.processor.reset();
@@ -802,7 +900,7 @@ async function startRecording() {
   updateMotionUi(null, true);
   updateContactUi({ status: CONTACT_STATUS.WARMING_UP, validForHr: false, validForSpo2: false, reason: 'Establishing initial optical baseline' });
   setText('durationValue', '00:00');
-  setText('recordingNote', `Recording ${session.activityConditionLabel.toLowerCase()} at ${session.location}; ${protocolLabel(session.protocol).toLowerCase()}. PPG 100 Hz; IMU ${session.imuAvailable ? '25 Hz' : 'unavailable'}. Keep the glasses secure and remain still for the first 5 seconds while the session baseline is calibrated. If calibration is rejected, global resting thresholds are used.`);
+  setText('recordingNote', `Recording ${session.activityConditionLabel.toLowerCase()} at ${session.location}; ${protocolLabel(session.protocol).toLowerCase()}. PPG 100 Hz; IMU ${session.imuAvailable ? '25 Hz' : 'unavailable'}. Keep the glasses secure and remain still for the first 5 seconds while the session baseline is calibrated. If calibration is rejected, conservative Phase-3 fallback thresholds are used.`);
 
   try {
     state.recording = true;
@@ -848,6 +946,10 @@ async function finishRecording(status = 'completed', sendStop = true) {
     const pending = state.pendingPpgPacketsBeforeSync.splice(0);
     for (const packet of pending) processPacket(packet);
   }
+  // Resolve the final PPG samples against all IMU notifications received in
+  // this session. The tail may have no future IMU bracket, so force nearest-
+  // available association and mark samples outside tolerance as unmatched.
+  flushPendingPpgMotionAssociations(true);
   state.recording = false;
   if (durationTimer) window.clearInterval(durationTimer);
   durationTimer = null;
@@ -884,9 +986,13 @@ async function finishRecording(status = 'completed', sendStop = true) {
     ppgImuAlignmentStatus: session.ppgImuAlignmentStatus,
     alignedPpgSamples: session.alignedPpgSamples || 0,
     unalignedPpgSamples: session.unalignedPpgSamples || 0,
-    alignmentCoveragePercent: session.sampleCount ? 100 * (session.alignedPpgSamples || 0) / session.sampleCount : null,
+    alignmentCoveragePercent: session.imuAvailable && session.ppgSyncReceived && session.sampleCount ? 100 * (session.alignedPpgSamples || 0) / session.sampleCount : null,
+    meanPpgImuAssociationAgeMs: session.motionAssociationAgeCount ? session.motionAssociationAgeSumMs / session.motionAssociationAgeCount : null,
+    maxPpgImuAssociationAgeMs: session.motionAssociationAgeMaxMs ?? null,
+    associationToleranceMs: MAX_PPG_IMU_ASSOCIATION_MS,
+    futureBracketWaitMs: IMU_FUTURE_WAIT_MS,
     sampleRateHz: 25,
-    classifier: 'M3.0.2 session-calibrated motion classifier with global fallback'
+    classifier: 'M3.0.3 session-adaptive 5-MAD motion classifier with Phase-3 resting fallback'
   };
   session.summary = summarizeSession(
     session.metrics,
@@ -1152,12 +1258,12 @@ function closeSessionDetail() {
 }
 
 function exportSessionCsv(session, samples) {
-  const lines = ['sample_index,time_s,relative_time_s,ppg_stream_offset_ms,red,ir,contact_status,valid_for_hr,valid_for_spo2,motion_elapsed_ms,motion_age_ms,motion_time_delta_ms,motion_score,motion_state'];
+  const lines = ['sample_index,time_s,relative_time_s,ppg_stream_offset_ms,red,ir,contact_status,valid_for_hr,valid_for_spo2,motion_elapsed_ms,motion_age_ms,motion_time_delta_ms,motion_score,motion_state,motion_association_status'];
   for (const sample of samples) {
     const contact = sample.contactStatus || 'legacy_unclassified';
     const validHr = sample.validForHr === undefined ? '' : (sample.validForHr ? '1' : '0');
     const validSpo2 = sample.validForSpo2 === undefined ? '' : (sample.validForSpo2 ? '1' : '0');
-    lines.push(`${sample.sampleIndex},${sample.timeSeconds.toFixed(3)},${(sample.relativeTimeSeconds ?? sample.sampleIndex / SAMPLE_RATE).toFixed(3)},${sample.ppgStreamOffsetMs ?? session.ppgStreamOffsetMs ?? ''},${sample.red},${sample.ir},${contact},${validHr},${validSpo2},${sample.motionElapsedMs ?? ''},${sample.motionAgeMs ?? ''},${sample.motionTimeDeltaMs ?? ''},${sample.motionScore ?? ''},${sample.motionState ?? ''}`);
+    lines.push(`${sample.sampleIndex},${sample.timeSeconds.toFixed(3)},${(sample.relativeTimeSeconds ?? sample.sampleIndex / SAMPLE_RATE).toFixed(3)},${sample.ppgStreamOffsetMs ?? session.ppgStreamOffsetMs ?? ''},${sample.red},${sample.ir},${contact},${validHr},${validSpo2},${sample.motionElapsedMs ?? ''},${sample.motionAgeMs ?? ''},${sample.motionTimeDeltaMs ?? ''},${sample.motionScore ?? ''},${sample.motionState ?? ''},${sample.motionAssociationStatus ?? ''}`);
   }
   const blob = new Blob([lines.join('\n') + '\n'], { type: 'text/csv;charset=utf-8' });
   downloadBlob(blob, `pulseframe_${session.location || 'session'}_${session.id}.csv`);

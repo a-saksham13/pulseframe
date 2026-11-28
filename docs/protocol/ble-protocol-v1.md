@@ -1,6 +1,6 @@
-# PulseFrame BLE protocol — M3.0.2
+# PulseFrame BLE protocol — M3.0.3
 
-M3.0.2 retains the PPG v1, IMU v1 and START/STOP control payloads. It adds a dedicated PPG stream-sync characteristic so the browser can place PPG sample-index time and IMU elapsed time on the same ESP32 stream clock.
+M3.0.3 retains the PPG v1, IMU v1, START/STOP control payloads and PPG stream-sync characteristic introduced in M3.0.2. It does not change BLE UUIDs or packet layouts. The browser now defers PPG-to-IMU association until a future IMU timestamp has arrived, then chooses the nearest timestamp within a 65 ms tolerance.
 
 ## GATT service
 
@@ -66,7 +66,7 @@ Each notification is 20 bytes and contains one MPU6050 sample.
 
 Nominal IMU acquisition/notification rate: 25 Hz (40 ms period). The MPU6050 is configured with a 10 Hz digital low-pass filter.
 
-## PPG stream-sync notification — protocol v1 (new in M3.0.2)
+## PPG stream-sync notification — protocol v1 (introduced in M3.0.2)
 
 Exactly 8 bytes; all multi-byte fields are little-endian.
 
@@ -82,7 +82,7 @@ The first PPG sample has sample index 0. The browser computes the nominal PPG ti
 
 `ppg_elapsed_ms(i) = first_ppg_sample_elapsed_ms + i * 10`
 
-The IMU time comes directly from its `elapsed_ms` field. Both therefore refer to the same ESP32 stream-start clock for coarse Phase-3 alignment. The browser stores the signed nearest-sample time residual and only attaches motion context when an IMU feature is within 120 ms.
+The IMU time comes directly from its `elapsed_ms` field. Both therefore refer to the same ESP32 stream-start clock for coarse Phase-3 alignment. The browser waits until the latest received IMU timestamp is at least 22 ms beyond the PPG timestamp (or the association timeout/stream end), then searches timestamped history in both directions and only attaches motion context when the nearest IMU feature is within ±65 ms. It records signed residual, absolute age and association status.
 
 This is a coarse software timestamp association. The first PPG timestamp is taken when the FIFO sample is read, and sample times after that are reconstructed at the nominal 100 Hz. It is **not** a precision common sampling clock and must not be used to claim PTT accuracy.
 
@@ -100,4 +100,4 @@ Both sensors share the XIAO ESP32-C3 I²C bus:
 
 ## Compatibility
 
-The PPG v1 and IMU v1 packet formats are unchanged. M3.0.1 firmware without the PPG-sync characteristic remains PPG/IMU compatible, but the browser must record `legacy_zero_offset_assumed` and cannot guarantee PPG/IMU time alignment. M3.0.2 firmware adds the PPG-sync characteristic and read-back path.
+The PPG v1 and IMU v1 packet formats are unchanged. M3.0.1 firmware without the PPG-sync characteristic remains PPG/IMU compatible, but the browser must record `legacy_zero_offset_assumed` and cannot guarantee PPG/IMU time alignment. M3.0.2 and later firmware add the PPG-sync characteristic and read-back path. M3.0.3 changes only browser-side association timing and firmware stream-stop FIFO draining; it does not change the BLE packet contract.

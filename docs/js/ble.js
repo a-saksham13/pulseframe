@@ -61,8 +61,8 @@ export class PulseFrameBle {
     this.rawCharacteristic.addEventListener('characteristicvaluechanged', this.handlePpgValueChanged);
     await this.rawCharacteristic.startNotifications();
 
-    // M3.0.2 adds an explicit first-PPG-sample timestamp on the same firmware
-    // clock used by IMU protocol v1. Older firmware remains PPG-compatible.
+    // The PPG stream-sync characteristic (introduced in M3.0.2) provides the
+    // first-PPG-sample timestamp on the same firmware clock used by IMU v1.
     try {
       this.ppgSyncCharacteristic = await service.getCharacteristic(BLE_UUIDS.ppgSync);
       this.ppgSyncCharacteristic.addEventListener('characteristicvaluechanged', this.handlePpgSyncValueChanged);

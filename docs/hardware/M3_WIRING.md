@@ -1,4 +1,4 @@
-# PulseFrame M3.0.2 — Hardware wiring
+# PulseFrame M3.0.3 — Hardware wiring
 
 ## Parts
 
@@ -30,7 +30,7 @@ Use 3.3 V, not 5 V. Keep I²C wiring short for bench testing. Secure the GY-521 
 - MPU6050 digital low-pass filter: 10 Hz.
 - IMU read/notification schedule: nominal 25 Hz (40 ms).
 - PPG protocol v1 and IMU protocol v1 are unchanged from M3.0.0.
-- M3.0.2 adds a PPG stream-sync characteristic with the first PPG FIFO sample's elapsed timestamp on the ESP32 clock.
+- M3.0.2 introduced the PPG stream-sync characteristic; M3.0.3 uses deferred nearest-sample association to reduce asynchronous notification bias.
 
 The Adafruit MPU6050 library reports acceleration in m/s² and angular rate in rad/s. Firmware converts these to milli-g and 0.1 °/s for BLE packets.
 

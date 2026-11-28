@@ -10,6 +10,7 @@ const app = await readFile(new URL('../docs/js/app.js', import.meta.url), 'utf8'
 const motion = await readFile(new URL('../docs/js/motion.js', import.meta.url), 'utf8');
 
 // Shared I2C bus and expected sensor addresses.
+assert.match(firmware, /PulseFrame M3\.0\.3 starting\.\.\./);
 assert.match(firmware, /Wire\.begin\(PIN_SDA, PIN_SCL\)/);
 assert.match(firmware, /static constexpr int PIN_SDA = D4/);
 assert.match(firmware, /static constexpr int PIN_SCL = D5/);
@@ -47,12 +48,21 @@ assert.match(ble, /ppgSyncCharacteristic\.readValue\(\)/);
 assert.match(ble, /decodePpgSyncPacket/);
 assert.match(app, /firmware_shared_stream_clock_v1/);
 assert.match(app, /motionCalibrationInProgress[\s\S]*?restartCalibration\(\)/);
-assert.match(app, /associateNearestMotionSample\(ppgElapsedMs, state\.motionHistory, 120\)/);
-assert.match(app, /sharedClockTrusted/);
-assert.match(app, /ppgSyncReceived === true/);
+assert.match(app, /pendingPpgMotionAssociations/);
+assert.match(app, /hasFutureMotionBracket\(item\.elapsedMs, latest, IMU_FUTURE_WAIT_MS, force\)/);
+assert.match(app, /associateNearestMotionSample\(targetElapsedMs, state\.motionHistory, MAX_PPG_IMU_ASSOCIATION_MS\)/);
+assert.match(app, /MAX_PPG_IMU_ASSOCIATION_MS = 65/);
+assert.doesNotMatch(app, /associateNearestMotionSample\(ppgElapsedMs, state\.motionHistory/);
+assert.match(app, /session\?\.ppgSyncReceived/);
+assert.match(app, /pendingPpgMetricAssociations/);
+assert.match(app, /motionAssociationStatus/);
 assert.match(motion, /session_stationary_calibration/);
 assert.match(motion, /stationaryAccelLimitMg: 5\.0/);
-assert.match(motion, /stationaryGyroLimitDps: 0\.25/);
+assert.match(motion, /stationaryGyroLimitDps: 0\.85/);
 assert.doesNotMatch(app, /state\.motionProcessor\.reset\(\);\s*state\.ppgStreamOffsetMs = null/);
 
-console.log('M3.0.2 firmware/BLE/app static contract checks: PASS');
+assert.match(firmware, /if \(command == 0x01 && clientConnected && !streaming\)[\s\S]*?beginStreaming\(\);\s*\}/);
+assert.doesNotMatch(firmware, /beginStreaming\(\);\s*beginStreaming\(\);/);
+assert.match(firmware, /static void endStreaming\(\)[\s\S]*?drainPpgFifo\(true\);[\s\S]*?sendPpgPacket\(\);[\s\S]*?streaming = false/);
+
+console.log('M3.0.3 firmware/BLE/app static contract checks: PASS');

@@ -1,5 +1,5 @@
 /*
-  PulseFrame M3.0.2 — PPG + IMU acquisition with explicit PPG stream-time sync
+  PulseFrame M3.0.3 — PPG + IMU acquisition with explicit PPG stream-time sync
   Board: Seeed XIAO ESP32-C3
   Sensors:
     - MAX30102 (0x57) via SparkFun MAX3010x Sensor Library
@@ -272,6 +272,9 @@ static void beginStreaming() {
 }
 
 static void endStreaming() {
+  // Drain samples already present in the MAX30102 FIFO before closing the
+  // stream. This prevents an avoidable short tail loss when STOP is received.
+  drainPpgFifo(true);
   sendPpgPacket();
   streaming = false;
   Serial.printf("Streaming stopped: %lu PPG samples, %lu IMU samples\n",
@@ -300,7 +303,7 @@ void setup() {
   Serial.begin(115200);
   delay(500);
   Serial.println();
-  Serial.println("PulseFrame M3.0.2 starting...");
+  Serial.println("PulseFrame M3.0.3 starting...");
 
   // Both optical PPG and MPU6050 share this one I2C bus.
   // Their normal 7-bit addresses differ: MAX30102=0x57, MPU6050=0x68.

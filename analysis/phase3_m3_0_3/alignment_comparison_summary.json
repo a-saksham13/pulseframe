@@ -1,0 +1,16 @@
+{
+  "old_m3_0_2_stored": {
+    "n": 47931,
+    "median_abs_ms": 66.0,
+    "p95_abs_ms": 108.0,
+    "max_abs_ms": 120.0,
+    "pct_over_65ms": 50.56852558886733
+  },
+  "offline_nearest_complete_stream_m3_0_3_target": {
+    "n": 49772,
+    "median_abs_ms": 10.0,
+    "p95_abs_ms": 19.0,
+    "max_abs_ms": 136.0,
+    "pct_over_65ms": 0.10447641244072974
+  }
+}

@@ -1,5 +1,5 @@
 /**
- * PulseFrame M3.0.2 motion feature processor.
+ * PulseFrame M3.0.3 motion feature processor.
  *
  * IMU input: 25 Hz; acceleration in milli-g and gyroscope in deg/s.
  *
@@ -22,15 +22,24 @@ const CALIBRATION_SECONDS = 5;
 const CALIBRATION_BLOCK_SECONDS = 1;
 const MIN_WINDOW_SAMPLES = 50;
 const CALIBRATION_MAX_ACCEL_P90_MG = 6.0;
-const CALIBRATION_MAX_GYRO_P90_DPS = 0.30;
+const CALIBRATION_MAX_GYRO_P90_DPS = 0.55;
+
+export const MOTION_CALIBRATION_CONFIG = Object.freeze({
+  calibrationSeconds: CALIBRATION_SECONDS,
+  maxAccelP90Mg: CALIBRATION_MAX_ACCEL_P90_MG,
+  maxGyroP90Dps: CALIBRATION_MAX_GYRO_P90_DPS,
+  adaptiveMadMultiplier: 5,
+  globalFallbackAccelLimitMg: 5.0,
+  globalFallbackGyroLimitDps: 0.85
+});
 
 // Conservative global fallback thresholds seeded from Phase-3 Session 17.
 export const GLOBAL_MOTION_BASELINE = Object.freeze({
-  source: 'Phase-3 Session 17 resting recording',
-  accelDynamicRmsP95Mg: 3.04,
-  gyroDynamicRmsP95Dps: 0.132,
+  source: 'Phase-3 resting recordings: Sessions 17, 25 and 29',
+  accelDynamicRmsP95Mg: 4.46,
+  gyroDynamicRmsP95Dps: 0.707,
   stationaryAccelLimitMg: 5.0,
-  stationaryGyroLimitDps: 0.25
+  stationaryGyroLimitDps: 0.85
 });
 
 function clamp(value, min, max) {
@@ -113,6 +122,13 @@ function autocorrelationPeak(values, fs) {
   };
 }
 
+/** Wait until a future 25 Hz IMU sample should have arrived before matching PPG. */
+export function hasFutureMotionBracket(targetElapsedMs, latestImuElapsedMs, waitMs = 22, force = false) {
+  if (force) return true;
+  return Number.isFinite(targetElapsedMs) && Number.isFinite(latestImuElapsedMs)
+    && latestImuElapsedMs >= targetElapsedMs + waitMs;
+}
+
 /** Normalize v1's one-sample notification and future batch envelopes. */
 export function normalizeImuPayload(payload) {
   if (Array.isArray(payload?.samples)) return payload.samples;
@@ -121,7 +137,7 @@ export function normalizeImuPayload(payload) {
 }
 
 /** Return the closest timestamped motion feature, within a bounded tolerance. */
-export function associateNearestMotionSample(targetElapsedMs, history, maxDeltaMs = 120) {
+export function associateNearestMotionSample(targetElapsedMs, history, maxDeltaMs = 65) {
   if (!Number.isFinite(targetElapsedMs) || !Array.isArray(history) || !history.length) return null;
   let best = null;
   let bestDelta = Infinity;
@@ -129,7 +145,7 @@ export function associateNearestMotionSample(targetElapsedMs, history, maxDeltaM
     const row = history[i];
     const delta = Number(row.elapsedMs) - targetElapsedMs;
     const absolute = Math.abs(delta);
-    if (absolute < bestDelta) {
+    if (absolute < bestDelta || (absolute === bestDelta && best && row.elapsedMs < best.elapsedMs)) {
       best = row;
       bestDelta = absolute;
     }
@@ -226,19 +242,23 @@ export class MotionProcessor {
       accelP90Mg: accelP90,
       gyroP90Dps: gyroP90,
       source: accepted ? 'session_stationary_calibration' : 'global_phase3_fallback',
+      calibrationMethod: 'five_1s_blocks_median_mad_v2',
       accepted
     };
 
     if (accepted) {
       this.baselineStatus = 'CALIBRATED';
       this.baselineLimits = {
+        // Session-adaptive limits use the measured baseline plus a robust
+        // five-MAD margin. Do not impose the global fallback as a floor: that
+        // would mask subtle movement for a wearer with a very quiet baseline.
         accelDynamicRmsMg: Math.max(
           GLOBAL_MOTION_BASELINE.stationaryAccelLimitMg,
-          accelMedian + Math.max(4 * accelMad, 1.0)
+          accelMedian + Math.max(5 * accelMad, 1.0)
         ),
         gyroDynamicRmsDps: Math.max(
-          GLOBAL_MOTION_BASELINE.stationaryGyroLimitDps,
-          gyroMedian + Math.max(4 * gyroMad, 0.05)
+          0.12,
+          gyroMedian + Math.max(5 * gyroMad, 0.05)
         )
       };
     } else {
@@ -317,14 +337,13 @@ export class MotionProcessor {
     const accelMagnitude = this.samples.map(row => Math.sqrt(row.axMg ** 2 + row.ayMg ** 2 + row.azMg ** 2));
     const periodicity = autocorrelationPeak(accelMagnitude, this.fs);
 
-    const accelExcess = Math.max(0, accelDynamicRmsMg - this.baselineLimits.accelDynamicRmsMg);
-    const gyroExcess = Math.max(0, gyroDynamicRmsDps - this.baselineLimits.gyroDynamicRmsDps);
-    const motionScore = 100 * clamp(
-      0.5 * clamp(accelExcess / 40, 0, 1) +
-      0.5 * clamp(gyroExcess / 2, 0, 1),
-      0,
-      1
-    );
+    // Score motion relative to this session's own stationary limits. The old
+    // absolute 40 mg / 2 deg/s scaling produced near-zero scores for subtle
+    // head movement even when it was several times the resting baseline.
+    const accelRatio = accelDynamicRmsMg / Math.max(this.baselineLimits.accelDynamicRmsMg, 0.1);
+    const gyroRatio = gyroDynamicRmsDps / Math.max(this.baselineLimits.gyroDynamicRmsDps, 0.02);
+    const maximumBaselineRatio = Math.max(accelRatio, gyroRatio);
+    const motionScore = 100 * clamp((maximumBaselineRatio - 1) / 3, 0, 1);
 
     let state;
     if (
