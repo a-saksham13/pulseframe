@@ -1,33 +1,50 @@
-# PulseFrame — M2.5.5
+# PulseFrame — M3.0.0 (Phase 3: PPG + IMU)
 
-Affordable smart-eyewear PPG research prototype using a Seeed XIAO ESP32-C3, MAX30102 and an Android Chrome web dashboard over BLE.
+Affordable smart-eyewear research prototype using a Seeed XIAO ESP32-C3, MAX30102 PPG sensor, GY-521/MPU6050 IMU and an Android Chrome web dashboard over BLE.
 
-## M2.5.5 highlights
+## M3.0.0 highlights
 
-- Optical-contact monitor with debounced contact loss and single-channel weak-return states.
-- HR and SpO2-ratio eligibility are tracked separately for every stored sample.
-- RED/IR ratio-of-ratios has additional low-return, DC-stability, clipping, flatness, cross-channel beat and ratio-stability gates.
-- `spo2Percent` remains null: no saturation calibration is included.
-- Session history includes contact events, invalid sample counts, detector summaries, ratio-gate outcomes and location comparison.
-- No ESP32 firmware or BLE protocol update is required from M2.5.4/M2.5.3.
+- MAX30102 RED/IR acquisition remains at nominal 100 Hz.
+- MPU6050 acceleration and angular-rate acquisition added at nominal 25 Hz.
+- Both sensors share the XIAO ESP32-C3's single I2C bus: D4/SDA, D5/SCL, 3V3 and GND.
+- Existing PPG BLE protocol v1 and START/STOP control are unchanged.
+- New 20-byte IMU notification characteristic plus a separate read-only IMU hardware-status characteristic.
+- Motion features: dynamic acceleration RMS, dynamic gyro RMS, experimental motion score and heuristic labels.
+- App records raw IMU samples, sample gaps, activity condition and PPG/IMU context in IndexedDB.
+- Motion labels are experimental and do not automatically invalidate PPG.
+- Older PPG-only M2.5.x firmware remains usable; the dashboard displays IMU unavailable.
 
 ## Hardware
 
-- Seeed XIAO ESP32-C3
+- Seeed Studio XIAO ESP32-C3
 - MAX30102 module
-- 3V3, GND, D4/SDA and D5/SCL wiring
-- External antenna fitted to the XIAO ESP32-C3 for BLE testing
+- GY-521 / MPU6050 module
+- Common 3V3 and GND; both sensors connected in parallel to D4/SDA and D5/SCL
+- External antenna fitted to the XIAO for BLE testing
+
+## Arduino libraries
+
+Install through Arduino IDE Library Manager:
+
+- SparkFun MAX3010x Pulse and Proximity Sensor Library
+- NimBLE-Arduino 2.x
+- Adafruit MPU6050
+- Adafruit Unified Sensor
+- Adafruit BusIO (dependency for the Adafruit sensor library)
+
+Select `XIAO_ESP32C3` as the board. Open `firmware/PulseFrame_ESP32C3/PulseFrame_ESP32C3.ino`, upload it, then check Serial Monitor at 115200 baud. The serial output is for startup diagnostics; live sensor samples are sent to PulseFrame over BLE.
 
 ## Deploy the web dashboard
 
-1. Replace the files in your existing GitHub repository with this release, keeping the directory structure.
+1. Replace the files in your existing GitHub repository with this release, preserving the directory structure and `.github/workflows/pages.yml`.
 2. Keep GitHub Pages configured to deploy from the existing GitHub Actions workflow.
 3. Push the changes to the deployment branch.
 4. Wait for the Pages workflow to complete.
-5. Open the HTTPS site in Chrome on Android and reload it. The service-worker cache name has changed to `pulseframe-static-v6-m2-5-5`.
-6. Connect to the existing `PulseFrame` BLE device. The BLE service UUIDs and packet format have not changed.
+5. Open the HTTPS site in Chrome on Android and reload it. The service-worker cache name is `pulseframe-static-v8-m3-0-0`.
+6. Connect to the `PulseFrame` BLE device. The dashboard reads the separate IMU status characteristic and shows whether the MPU6050 was detected.
+7. Start a recording and choose its activity condition (rest, head movement, walking or recovery).
 
-Existing IndexedDB sessions remain in the same database and object stores. New session details include additional diagnostic fields; older sessions without these fields remain viewable.
+Existing IndexedDB sessions remain in the same database and object stores. New sessions store an `imuSamples` array inside existing chunk records; no database version change is required.
 
 ## Run automated tests
 
@@ -36,32 +53,35 @@ Requires Node.js 18+.
 ```bash
 npm test
 node --check docs/js/app.js
-node --check docs/js/processor.js
-node --check docs/js/contact-monitor.js
+node --check docs/js/ble.js
+node --check docs/js/motion.js
 ```
 
-## Re-run contact monitor against CSVs
+## Phase 3 experiment
 
-The CSV must contain `sample_index`, `red` and `ir` columns.
+Follow `docs/experiments/M3_PHASE3_PROTOCOL.md`. Recommended 60-second conditions are resting/stationary, gentle head movement, walking (only with a secure mount and safe surroundings), and recovery. Repeat conditions 2–3 times where practical. Keep sensor placement and frame mounting consistent.
 
-```bash
-node analysis/replay_recordings.mjs path/to/finger.csv path/to/nose.csv
-```
+## Data exports
 
-The script prints one JSON line per recording, including contact transitions and research ratio eligibility.
+Each session can export:
 
-## Comparator and reference observations
+- PPG CSV, including optical validity and the nearest preceding motion context with its timing age.
+- IMU CSV, including raw acceleration/gyro and derived motion features.
+- Session JSON metadata and derived metrics.
 
-The NoiseFit Endeavour Pro is documented by its manufacturer as supporting HR and SpO2. PulseFrame treats its readings as a secondary consumer-wearable comparator only, not a clinical reference or SpO2 calibration source. Manufacturer troubleshooting notes that fit, optical obstruction, sweat and temperature can affect readings. See `NOISEFIT_COMPARATOR.md`.
-
-No external-reference observation entry screen has been added to PulseFrame, as requested. External comparator notes remain in the experiment documentation rather than the live app.
+The JSON backup retains the separate `samples` and `imuSamples` arrays within each IndexedDB chunk.
 
 ## Important limitations
 
-- HR/SQI are experimental and not clinically validated.
-- RED/IR ratio is not SpO2. No `R -> SpO2` calibration exists in this release.
-- Respiratory-rate estimates are research outputs.
-- Contact/ratio gates are provisional engineering thresholds for the current module and mounting conditions.
-- The NoiseFit Endeavour Pro is a consumer comparator, not a clinical reference device.
+- HR/SQI and activity labels are experimental and not clinically validated.
+- Motion score is a rule-based engineering feature, not a medical metric or validated activity classification.
+- High motion does not automatically invalidate PPG in this release; motion/PPG relationships must be established from labeled experiments first.
+- The shared stream time origin supports coarse Phase 3 correlation only. It is not precision synchronization and must not be used to claim PTT accuracy.
+- RED/IR ratio is not SpO2. No `R -> SpO2` calibration exists.
+- Respiratory-rate estimates remain research outputs.
 
-See `M2_5_5_RELEASE_NOTES.md`, `QUALITY_GATING_M2_5_5.md`, `NOISEFIT_COMPARATOR.md` and `TEST_RESULTS.md`.
+See `M3_0_0_RELEASE_NOTES.md`, `docs/hardware/M3_WIRING.md`, `docs/experiments/M3_PHASE3_PROTOCOL.md`, and `docs/protocol/ble-protocol-v1.md`.
+
+## First M3 bench test
+
+See [`M3_FIRST_UPLOAD_GUIDE.md`](./M3_FIRST_UPLOAD_GUIDE.md) for exact shared-bus wiring, Arduino library setup, upload steps, expected startup messages, troubleshooting and the Phase 3 experiment sequence. The combined sketch replaces the earlier standalone MPU6050 Serial Monitor sketch.

@@ -10,3 +10,10 @@ The M2.5.4 application changes are primarily engineering changes to session meta
 6. Analog Devices. *MAX30102 High-Sensitivity Pulse Oximeter and Heart-Rate Sensor for Wearable Health*. https://www.analog.com/en/products/max30102.html
 
 These references provide algorithm and hardware background; they do not validate PulseFrame's specific reflective eyewear implementation.
+
+## Phase 3 hardware and firmware references
+
+- Seeed Studio, [Getting Started with XIAO ESP32C3](https://wiki.seeedstudio.com/XIAO_ESP32C3_Getting_Started/) — board pin map (D4/SDA, D5/SCL), I2C and power pins.
+- Adafruit, [Adafruit MPU6050 library](https://github.com/adafruit/Adafruit_MPU6050) — Arduino library installation and dependencies.
+- Adafruit, [MPU6050 library source](https://github.com/adafruit/Adafruit_MPU6050/blob/master/Adafruit_MPU6050.cpp) — `begin()`, `getEvent()` and sensor-unit conversion details.
+- h2zero, [NimBLE-Arduino 1.x to 2.x migration guide](https://github.com/h2zero/NimBLE-Arduino/blob/master/docs/1.x_to2.x_migration_guide.md) — callback and notification API changes for NimBLE-Arduino 2.x.

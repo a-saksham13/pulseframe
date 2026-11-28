@@ -1,7 +1,7 @@
 {
-  "name": "PulseFrame PPG Monitor",
+  "name": "PulseFrame PPG + IMU Monitor",
   "short_name": "PulseFrame",
-  "description": "BLE smart-eyewear PPG monitor and experiment logger",
+  "description": "BLE smart-eyewear PPG and motion monitor and experiment logger",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",

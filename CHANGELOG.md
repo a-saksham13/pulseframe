@@ -1,5 +1,15 @@
 # Changelog
 
+## M3.0.0
+- Added MPU6050 acquisition on the shared XIAO I2C bus at nominal 25 Hz.
+- Preserved MAX30102 PPG acquisition at 100 Hz and existing PPG BLE protocol v1.
+- Added a separate 20-byte IMU notification packet and an IMU hardware-status read characteristic.
+- Added motion features, experimental motion labels and missing/duplicate IMU sample tracking.
+- Added activity-condition labels to recordings and motion context to session/history/CSV exports.
+- Kept motion-based PPG rejection disabled pending experimental correlation and validation.
+- Bumped service-worker cache to `pulseframe-static-v8-m3-0-0`.
+
+
 ## M2.5.5
 - Added debounced optical contact-loss and weak-channel monitoring.
 - Added recovery hysteresis and per-sample HR/SpO2 validity tags.

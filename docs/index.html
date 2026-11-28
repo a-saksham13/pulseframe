@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#101b2a">
-  <meta name="description" content="PulseFrame smart-eyewear PPG monitor">
+  <meta name="description" content="PulseFrame smart-eyewear PPG and IMU monitor">
   <title>PulseFrame · PPG Monitor</title>
   <link rel="manifest" href="./manifest.json">
   <link rel="icon" href="./assets/pulseframe.svg" type="image/svg+xml">
@@ -16,7 +16,7 @@
       <div class="brand-mark">P</div>
       <div>
         <div class="brand-name">PulseFrame</div>
-        <div class="brand-subtitle">SMART EYEWEAR · PPG MONITOR</div>
+        <div class="brand-subtitle">SMART EYEWEAR · PPG + IMU MONITOR</div>
       </div>
     </div>
     <div class="connection-pill" id="connectionPill">
@@ -30,7 +30,7 @@
       <div class="device-copy">
         <div class="eyebrow">DEVICE</div>
         <h1>Connect your glasses</h1>
-        <p>Turn on the XIAO ESP32-C3, then connect to PulseFrame over Bluetooth Low Energy.</p>
+        <p>Turn on the XIAO ESP32-C3 with the MAX30102 and MPU6050 connected to the shared I²C bus, then connect over Bluetooth Low Energy.</p>
       </div>
       <div class="device-actions">
         <button class="button button-primary" id="connectButton">Connect device</button>
@@ -91,6 +91,43 @@
         </article>
       </div>
 
+      <div class="metric-grid motion-metric-grid">
+        <article class="metric-card" id="motionStateCard">
+          <div class="metric-label">ACTIVITY PATTERN · EXPERIMENTAL</div>
+          <div class="metric-value metric-word" id="motionStateValue">--</div>
+          <div class="metric-foot" id="imuAvailabilityFoot">Connect the MPU6050 to enable motion monitoring</div>
+        </article>
+        <article class="metric-card">
+          <div class="metric-label">MOTION SCORE</div>
+          <div class="metric-value"><span id="motionScoreValue">--</span><small>/100</small></div>
+          <div class="metric-foot">Rule-based motion intensity · experimental</div>
+        </article>
+        <article class="metric-card">
+          <div class="metric-label">ACCEL DYNAMIC RMS</div>
+          <div class="metric-value"><span id="accelRmsValue">--</span><small>mg</small></div>
+          <div class="metric-foot">Gravity component removed per rolling window</div>
+        </article>
+        <article class="metric-card">
+          <div class="metric-label">GYRO DYNAMIC RMS</div>
+          <div class="metric-value"><span id="gyroRmsValue">--</span><small>°/s</small></div>
+          <div class="metric-foot">Rolling angular-rate variation</div>
+        </article>
+        <article class="metric-card">
+          <div class="metric-label">IMU LINK</div>
+          <div class="metric-value metric-word" id="imuAvailabilityValue">DISCONNECTED</div>
+          <div class="metric-foot">MPU6050 · nominal 25 Hz</div>
+        </article>
+      </div>
+
+      <article class="panel chart-panel">
+        <div class="card-heading">
+          <div><h3>Head motion</h3><p>Rolling IMU dynamic acceleration and angular-rate variation · last 4 seconds</p></div>
+          <span class="small-status">MPU6050 · 25 Hz</span>
+        </div>
+        <canvas id="motionChart" class="chart-canvas" height="190" aria-label="Live IMU motion waveform"></canvas>
+        <p class="inline-note">Motion labels are experimental heuristics. High motion is not automatically treated as invalid PPG until the relationship is validated.</p>
+      </article>
+
       <article class="panel chart-panel">
         <div class="card-heading">
           <div>
@@ -133,6 +170,16 @@
             <option value="other">Other / not specified</option>
           </select>
         </div>
+        <div class="form-row">
+          <label for="activityConditionSelect">Activity condition</label>
+          <select id="activityConditionSelect">
+            <option value="rest">Resting / stationary</option>
+            <option value="head_movement">Gentle head movement</option>
+            <option value="walking">Walking</option>
+            <option value="recovery">Recovery after movement</option>
+            <option value="other">Other / not specified</option>
+          </select>
+        </div>
         <label class="notes-label" for="sessionNotes">Session notes (optional)</label>
         <textarea id="sessionNotes" rows="2" maxlength="400" placeholder="e.g. Seated, glasses adjusted once, intentionally slow deep breaths..."></textarea>
         <div class="session-stats">
@@ -143,6 +190,8 @@
           <div><span>Contact-lost samples</span><strong id="contactLostCountValue">0</strong></div>
           <div><span>HR-invalid samples</span><strong id="hrInvalidCountValue">0</strong></div>
           <div><span>SpO₂-ineligible samples</span><strong id="spo2InvalidCountValue">0</strong></div>
+          <div><span>IMU samples received</span><strong id="imuSampleCountValue">0</strong></div>
+          <div><span>Missing IMU samples</span><strong id="imuMissingCountValue">0</strong></div>
         </div>
         <div class="button-row">
           <button class="button button-primary" id="startButton" disabled>Start recording</button>
@@ -177,8 +226,13 @@
         <canvas id="detailChart" class="chart-canvas" height="190"></canvas>
         <div class="detail-chart-heading"><strong>Candidate pulse-rate timeline</strong><small>Only quality-qualified windows</small></div>
         <canvas id="detailHrChart" class="chart-canvas" height="170"></canvas>
+        <div class="detail-chart-heading"><strong>Stored IMU motion features</strong><small>Dynamic acceleration and angular-rate RMS</small></div>
+        <canvas id="detailMotionChart" class="chart-canvas" height="170"></canvas>
         <div class="button-row">
-          <button class="button button-primary" id="exportCsvButton">Export CSV</button>
+          <button class="button button-primary" id="exportCsvButton">Export PPG CSV</button>
+          <button class="button button-quiet" id="exportImuCsvButton">Export IMU CSV</button>
+        </div>
+        <div class="button-row">
           <button class="button button-quiet" id="exportMetadataButton">Export session JSON</button>
         </div>
         <div class="button-row">
@@ -203,6 +257,10 @@
         <article class="metric-card"><div class="metric-label">HR-INVALID SAMPLES</div><div class="metric-value"><span id="analyticsHrInvalid">0</span></div><div class="metric-foot">Samples excluded from HR processing</div></article>
         <article class="metric-card"><div class="metric-label">REPORTABLE HR WINDOWS</div><div class="metric-value"><span id="analyticsCoverage">--</span><small>%</small></div><div class="metric-foot">Qualified windows / all windows</div></article>
         <article class="metric-card"><div class="metric-label">SAMPLE INTEGRITY</div><div class="metric-value"><span id="analyticsIntegrity">--</span><small>%</small></div><div class="metric-foot">Received / expected samples</div></article>
+        <article class="metric-card"><div class="metric-label">SAVED IMU SAMPLES</div><div class="metric-value"><span id="analyticsImuSamples">0</span></div><div class="metric-foot">25 Hz nominal motion records</div></article>
+        <article class="metric-card"><div class="metric-label">SESSIONS WITH IMU</div><div class="metric-value"><span id="analyticsMotionSessions">0</span></div><div class="metric-foot">Sessions with accelerometer and gyroscope data</div></article>
+        <article class="metric-card"><div class="metric-label">MISSING IMU SAMPLES</div><div class="metric-value"><span id="analyticsImuMissing">0</span></div><div class="metric-foot">Estimated from IMU elapsed-time gaps</div></article>
+        <article class="metric-card"><div class="metric-label">MEAN MOTION SCORE</div><div class="metric-value"><span id="analyticsMotionScore">--</span><small>/100</small></div><div class="metric-foot">Experimental session averages</div></article>
       </div>
       <article class="panel chart-panel">
         <div class="card-heading"><div><h3>Session pulse-rate trend</h3><p>Experimental estimates, not a diagnostic trend</p></div></div>
@@ -225,7 +283,7 @@
     </section>
   </main>
 
-  <footer class="app-footer">PulseFrame · Embedded Systems Design Project · Data stored locally</footer>
+  <footer class="app-footer">PulseFrame · Embedded Systems Design Project · PPG + IMU · Data stored locally</footer>
   <script type="module" src="./js/app.js"></script>
 </body>
 </html>

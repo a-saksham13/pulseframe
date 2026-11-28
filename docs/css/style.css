@@ -159,3 +159,17 @@ select { border:1px solid var(--line); border-radius:9px; padding:9px 28px 9px 1
 .metric-card.contact-bad .metric-value { color:#b8444f; }
 .metric-card.contact-warn { border-color:#e8d4a5; background:#fffbef; }
 .metric-card.contact-warn .metric-value { color:#a87918; }
+
+/* M3.0.0 — IMU and experimental motion monitoring */
+.motion-metric-grid { grid-template-columns:repeat(3,1fr); }
+.motion-metric-grid .metric-card { padding:14px; }
+.motion-metric-grid .metric-value { font-size:25px; }
+.metric-card.motion-active { border-color:#e8d4a5; background:#fffbef; }
+.metric-card.motion-active .metric-value { color:#a87918; }
+.metric-card.motion-rest { border-color:#d7eee4; background:#f1faf6; }
+.metric-card.motion-rest .metric-value { color:var(--green); }
+@media (max-width:560px) {
+  .motion-metric-grid { grid-template-columns:repeat(2,1fr); }
+  .motion-metric-grid .metric-card { padding:12px; }
+  .motion-metric-grid .metric-value { font-size:22px; }
+}

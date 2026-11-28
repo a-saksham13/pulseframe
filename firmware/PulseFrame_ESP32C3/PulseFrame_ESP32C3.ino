@@ -1,55 +1,78 @@
 /*
-  PulseFrame BLE MVP
+  PulseFrame M3.0.0 — PPG + IMU acquisition
   Board: Seeed XIAO ESP32-C3
-  Sensor: MAX30102 using SparkFun MAX3010x Sensor Library
+  Sensors:
+    - MAX30102 (0x57) via SparkFun MAX3010x Sensor Library
+    - MPU6050 / GY-521 (0x68) via Adafruit_MPU6050
   BLE stack: NimBLE-Arduino 2.x
 
-  BLE service UUID:        9f7a0001-8f2b-4d9a-a3c1-6f5e2a1b0001
-  Raw PPG characteristic:  9f7a0002-8f2b-4d9a-a3c1-6f5e2a1b0001 (notify)
-  Control characteristic:  9f7a0003-8f2b-4d9a-a3c1-6f5e2a1b0001 (write)
+  Shared I2C bus:
+    SDA = D4, SCL = D5, 3V3 and GND shared by both sensors.
+
+  BLE GATT service: 9f7a0001-8f2b-4d9a-a3c1-6f5e2a1b0001
+  Raw PPG characteristic: 9f7a0002-8f2b-4d9a-a3c1-6f5e2a1b0001 (notify)
+  Control characteristic: 9f7a0003-8f2b-4d9a-a3c1-6f5e2a1b0001 (write)
+  IMU characteristic: 9f7a0004-8f2b-4d9a-a3c1-6f5e2a1b0001 (notify)
+  IMU status: 9f7a0005-8f2b-4d9a-a3c1-6f5e2a1b0001 (read)
 
   Control payload:
-    0x01 = start streaming
-    0x02 = stop streaming
+    0x01 = start PPG + IMU streaming
+    0x02 = stop PPG + IMU streaming
 
-  Raw packet (little-endian; 20 bytes for 2 samples):
-    byte 0       : 'P' (0x50)
-    byte 1       : protocol version (1)
-    byte 2       : sample count (1 or 2)
-    byte 3       : reserved (0)
-    bytes 4..7   : first sample index (uint32 LE)
-    then per sample:
-      3 bytes RED (unsigned 18-bit value, little-endian)
-      3 bytes IR  (unsigned 18-bit value, little-endian)
+  PPG protocol remains v1 and is byte-compatible with M2.5.x:
+    'P', version=1, sample_count, reserved, first_sample_index (u32 LE),
+    followed by 1 or 2 [RED u18 LE, IR u18 LE] samples.
+    20-byte maximum notification; 2 PPG samples per packet.
 
-  The packet is at most 20 bytes, so it fits the default ATT MTU 23
-  notification payload (ATT MTU minus 3 bytes).
+  IMU protocol v1 (20 bytes; one sample per notification):
+    byte 0      : 'I' (0x49)
+    byte 1      : IMU packet version (1)
+    byte 2      : flags (bit 0 = IMU data valid; currently 1)
+    byte 3      : reserved (0)
+    bytes 4..7  : elapsed milliseconds since stream start (uint32 LE)
+    bytes 8..13 : accel X/Y/Z, signed int16, milli-g (mg)
+    bytes 14..19: gyro X/Y/Z, signed int16, 0.1 degree/second
+
+  IMU sampling/transmission: 25 Hz. PPG sampling: 100 Hz.
+  The shared elapsed-time origin is useful for Phase 3 motion/PPG correlation.
+  It is not a precision synchronization scheme for PTT.
 */
 
 #include <Arduino.h>
 #include <Wire.h>
+#include <math.h>
 #include <string>
 #include "MAX30105.h"
+#include <Adafruit_MPU6050.h>
+#include <Adafruit_Sensor.h>
 #include <NimBLEDevice.h>
 
 // -------------------- Hardware --------------------
 static constexpr int PIN_SDA = D4;
 static constexpr int PIN_SCL = D5;
 static constexpr uint16_t PPG_SAMPLE_RATE_HZ = 100;
+static constexpr uint16_t IMU_SAMPLE_RATE_HZ = 25;
+static constexpr uint32_t IMU_PERIOD_US = 1000000UL / IMU_SAMPLE_RATE_HZ;
+static constexpr float STANDARD_GRAVITY = 9.80665f;
 
 MAX30105 ppg;
+Adafruit_MPU6050 mpu;
+bool imuAvailable = false;
 
 // -------------------- BLE UUIDs --------------------
 static const char* BLE_DEVICE_NAME = "PulseFrame";
 static const char* SERVICE_UUID = "9f7a0001-8f2b-4d9a-a3c1-6f5e2a1b0001";
 static const char* RAW_UUID     = "9f7a0002-8f2b-4d9a-a3c1-6f5e2a1b0001";
 static const char* CONTROL_UUID = "9f7a0003-8f2b-4d9a-a3c1-6f5e2a1b0001";
+static const char* IMU_UUID     = "9f7a0004-8f2b-4d9a-a3c1-6f5e2a1b0001";
+static const char* IMU_STATUS_UUID = "9f7a0005-8f2b-4d9a-a3c1-6f5e2a1b0001";
 
 NimBLEServer* bleServer = nullptr;
 NimBLECharacteristic* rawCharacteristic = nullptr;
 NimBLECharacteristic* controlCharacteristic = nullptr;
+NimBLECharacteristic* imuCharacteristic = nullptr;
+NimBLECharacteristic* imuStatusCharacteristic = nullptr;
 
-// Callback context only sets flags. Sensor I/O and notifications happen in loop().
 volatile bool clientConnected = false;
 volatile bool streaming = false;
 
@@ -69,17 +92,53 @@ class PulseFrameServerCallbacks : public NimBLEServerCallbacks {
 
 PulseFrameServerCallbacks serverCallbacks;
 
-// -------------------- Packet state --------------------
-static uint32_t sampleIndex = 0;
-static uint32_t firstIndexInPacket = 0;
-static uint8_t samplesInPacket = 0;
-static uint8_t packet[20];
+// -------------------- Stream clocks and packet state --------------------
+static uint32_t ppgSampleIndex = 0;
+static uint32_t streamStartMicros = 0;
+static uint32_t nextImuSampleMicros = 0;
+static uint32_t imuSampleCount = 0;
+
+static uint32_t firstPpgIndexInPacket = 0;
+static uint8_t ppgSamplesInPacket = 0;
+static uint8_t ppgPacket[20];
+static uint8_t imuPacket[20];
 
 static void writeU32LE(uint8_t* dest, uint32_t value) {
   dest[0] = static_cast<uint8_t>(value & 0xFF);
   dest[1] = static_cast<uint8_t>((value >> 8) & 0xFF);
   dest[2] = static_cast<uint8_t>((value >> 16) & 0xFF);
   dest[3] = static_cast<uint8_t>((value >> 24) & 0xFF);
+}
+
+static void writeI16LE(uint8_t* dest, int16_t value) {
+  const uint16_t raw = static_cast<uint16_t>(value);
+  dest[0] = static_cast<uint8_t>(raw & 0xFF);
+  dest[1] = static_cast<uint8_t>((raw >> 8) & 0xFF);
+}
+
+static int16_t clampToI16(long value) {
+  if (value > 32767L) return 32767;
+  if (value < -32768L) return -32768;
+  return static_cast<int16_t>(value);
+}
+
+static int16_t accelerationToMilliG(float metresPerSecondSquared) {
+  const long value = lroundf((metresPerSecondSquared / STANDARD_GRAVITY) * 1000.0f);
+  return clampToI16(value);
+}
+
+static int16_t gyroToDeciDps(float radiansPerSecond) {
+  const float degreesPerSecond = radiansPerSecond * (180.0f / PI);
+  const long value = lroundf(degreesPerSecond * 10.0f);
+  return clampToI16(value);
+}
+
+static void resetPpgPacket() {
+  ppgPacket[0] = 0x50;  // 'P'
+  ppgPacket[1] = 0x01;  // existing PPG protocol v1
+  ppgPacket[2] = 0;
+  ppgPacket[3] = 0;
+  ppgSamplesInPacket = 0;
 }
 
 static void packU18LE(uint8_t* dest, uint32_t value) {
@@ -89,105 +148,122 @@ static void packU18LE(uint8_t* dest, uint32_t value) {
   dest[2] = static_cast<uint8_t>((value >> 16) & 0x03);
 }
 
-static void resetPacket() {
-  packet[0] = 0x50;  // 'P'
-  packet[1] = 0x01;  // protocol version
-  packet[2] = 0x00;  // sample count, filled before sending
-  packet[3] = 0x00;  // reserved
-  samplesInPacket = 0;
-}
+static void sendPpgPacket() {
+  if (ppgSamplesInPacket == 0 || rawCharacteristic == nullptr) return;
 
-static void sendPacket() {
-  if (samplesInPacket == 0 || rawCharacteristic == nullptr) {
-    return;
-  }
-
-  packet[2] = samplesInPacket;
-  writeU32LE(&packet[4], firstIndexInPacket);
-  const size_t packetLength = 8 + (static_cast<size_t>(samplesInPacket) * 6);
+  ppgPacket[2] = ppgSamplesInPacket;
+  writeU32LE(&ppgPacket[4], firstPpgIndexInPacket);
+  const size_t packetLength = 8 + (static_cast<size_t>(ppgSamplesInPacket) * 6);
 
   if (clientConnected && streaming) {
-    // Send directly from this packet buffer; max length is 20 bytes.
-    rawCharacteristic->notify(packet, packetLength);
+    rawCharacteristic->notify(ppgPacket, packetLength);
   }
-
-  resetPacket();
+  resetPpgPacket();
 }
 
 static void appendPpgSample(uint32_t red, uint32_t ir) {
-  if (!streaming) {
-    return;
+  if (!streaming || !clientConnected) return;
+
+  if (ppgSamplesInPacket == 0) {
+    firstPpgIndexInPacket = ppgSampleIndex;
   }
 
-  if (samplesInPacket == 0) {
-    firstIndexInPacket = sampleIndex;
-  }
+  const size_t offset = 8 + (static_cast<size_t>(ppgSamplesInPacket) * 6);
+  packU18LE(&ppgPacket[offset], red);
+  packU18LE(&ppgPacket[offset + 3], ir);
 
-  const size_t offset = 8 + (static_cast<size_t>(samplesInPacket) * 6);
-  packU18LE(&packet[offset], red);
-  packU18LE(&packet[offset + 3], ir);
+  ppgSamplesInPacket++;
+  ppgSampleIndex++;
 
-  samplesInPacket++;
-  sampleIndex++;
-
-  // Two RED/IR pairs = 20-byte notification.
-  if (samplesInPacket >= 2) {
-    sendPacket();
-  }
+  if (ppgSamplesInPacket >= 2) sendPpgPacket();
 }
 
-static void drainSensorFifo(bool keepSamples) {
+static void drainPpgFifo(bool keepSamples) {
   ppg.check();
   while (ppg.available()) {
     const uint32_t red = ppg.getFIFORed();
     const uint32_t ir = ppg.getFIFOIR();
-    if (keepSamples) {
-      appendPpgSample(red, ir);
-    }
+    if (keepSamples) appendPpgSample(red, ir);
     ppg.nextSample();
   }
 }
 
+static void sendImuSample() {
+  if (!imuAvailable || !imuCharacteristic || !clientConnected || !streaming) return;
+
+  sensors_event_t accelEvent, gyroEvent, temperatureEvent;
+  if (!mpu.getEvent(&accelEvent, &gyroEvent, &temperatureEvent)) return;
+
+  const uint32_t nowMicros = micros();
+  const uint32_t elapsedMs = (nowMicros - streamStartMicros) / 1000UL;
+
+  imuPacket[0] = 0x49;  // 'I'
+  imuPacket[1] = 0x01;  // IMU protocol v1
+  imuPacket[2] = 0x01;  // bit 0: valid sample
+  imuPacket[3] = 0x00;  // reserved
+  writeU32LE(&imuPacket[4], elapsedMs);
+
+  writeI16LE(&imuPacket[8],  accelerationToMilliG(accelEvent.acceleration.x));
+  writeI16LE(&imuPacket[10], accelerationToMilliG(accelEvent.acceleration.y));
+  writeI16LE(&imuPacket[12], accelerationToMilliG(accelEvent.acceleration.z));
+  writeI16LE(&imuPacket[14], gyroToDeciDps(gyroEvent.gyro.x));
+  writeI16LE(&imuPacket[16], gyroToDeciDps(gyroEvent.gyro.y));
+  writeI16LE(&imuPacket[18], gyroToDeciDps(gyroEvent.gyro.z));
+
+  imuCharacteristic->notify(imuPacket, sizeof(imuPacket));
+  imuSampleCount++;
+}
+
+static void serviceImuSchedule() {
+  if (!streaming || !clientConnected || !imuAvailable) return;
+
+  const uint32_t now = micros();
+  if (static_cast<int32_t>(now - nextImuSampleMicros) < 0) return;
+
+  // Avoid catch-up bursts if the main loop was delayed.
+  if (static_cast<uint32_t>(now - nextImuSampleMicros) > 2UL * IMU_PERIOD_US) {
+    nextImuSampleMicros = now + IMU_PERIOD_US;
+  } else {
+    nextImuSampleMicros += IMU_PERIOD_US;
+  }
+
+  sendImuSample();
+}
+
 static void beginStreaming() {
-  // Clear old FIFO contents so sample index zero marks this stream's start.
-  drainSensorFifo(false);
-  sampleIndex = 0;
-  resetPacket();
+  drainPpgFifo(false);
+  ppgSampleIndex = 0;
+  imuSampleCount = 0;
+  resetPpgPacket();
+
+  streamStartMicros = micros();
+  nextImuSampleMicros = streamStartMicros + IMU_PERIOD_US;
   streaming = true;
-  Serial.println("PPG streaming started");
+
+  Serial.println("PPG + IMU streaming started");
 }
 
 static void endStreaming() {
-  // Send a final one-sample packet if the stream ended between batches.
-  sendPacket();
+  sendPpgPacket();
   streaming = false;
-  Serial.printf("PPG streaming stopped at sample %lu\n",
-                static_cast<unsigned long>(sampleIndex));
+  Serial.printf("Streaming stopped: %lu PPG samples, %lu IMU samples\n",
+                static_cast<unsigned long>(ppgSampleIndex),
+                static_cast<unsigned long>(imuSampleCount));
 }
 
-// Read one-byte control commands written by the phone.
-// 0x01 = start, 0x02 = stop. Reset the value after consuming it.
 static void processControlCommand() {
-  if (controlCharacteristic == nullptr) return;
+  if (!controlCharacteristic) return;
 
   std::string value = controlCharacteristic->getValue();
   if (value.empty()) return;
 
   const uint8_t command = static_cast<uint8_t>(value[0]);
-  if (command != 0x01 && command != 0x02) return;
-
-  if (command == 0x01) {
-    if (clientConnected && !streaming) {
-      beginStreaming();
-    }
-  } else if (command == 0x02) {
-    if (streaming) {
-      endStreaming();
-    }
+  if (command == 0x01 && clientConnected && !streaming) {
+    beginStreaming();
+  } else if (command == 0x02 && streaming) {
+    endStreaming();
   }
 
-  // Use an unrecognized neutral value so a repeated loop does not
-  // execute the same command again.
   controlCharacteristic->setValue("0");
 }
 
@@ -196,25 +272,37 @@ void setup() {
   Serial.begin(115200);
   delay(500);
   Serial.println();
-  Serial.println("PulseFrame BLE MVP starting...");
+  Serial.println("PulseFrame M3.0.0 starting...");
 
+  // Both optical PPG and MPU6050 share this one I2C bus.
+  // Their normal 7-bit addresses differ: MAX30102=0x57, MPU6050=0x68.
   Wire.begin(PIN_SDA, PIN_SCL);
+  Wire.setClock(100000);
 
-  Serial.println("Initializing MAX30102...");
+  Serial.println("Initializing MAX30102 at 0x57...");
   if (!ppg.begin(Wire, I2C_SPEED_STANDARD)) {
     Serial.println("ERROR: MAX30102 not detected. Check 3V3, GND, SDA and SCL.");
-    while (true) {
-      delay(1000);
-    }
+    while (true) delay(1000);
   }
 
-  // Same acquisition settings as the working Phase 1/2 logger.
   ppg.setup(0x1F, 1, 2, PPG_SAMPLE_RATE_HZ, 411, 4096);
   ppg.setPulseAmplitudeRed(0x1F);
   ppg.setPulseAmplitudeIR(0x1F);
   ppg.setPulseAmplitudeGreen(0);
+  Serial.println("MAX30102 initialized.");
 
-  resetPacket();
+  Serial.println("Initializing MPU6050 at 0x68...");
+  imuAvailable = mpu.begin(0x68, &Wire);
+  if (imuAvailable) {
+    mpu.setAccelerometerRange(MPU6050_RANGE_4_G);
+    mpu.setGyroRange(MPU6050_RANGE_500_DEG);
+    mpu.setFilterBandwidth(MPU6050_BAND_10_HZ);
+    Serial.println("MPU6050 initialized; IMU output set to 25 Hz.");
+  } else {
+    Serial.println("WARNING: MPU6050 not detected. PPG-only mode remains available.");
+  }
+
+  resetPpgPacket();
 
   Serial.println("Initializing BLE...");
   NimBLEDevice::init(BLE_DEVICE_NAME);
@@ -234,10 +322,24 @@ void setup() {
     NIMBLE_PROPERTY::READ | NIMBLE_PROPERTY::WRITE
   );
   controlCharacteristic->setValue("0");
-  
+
+  imuCharacteristic = service->createCharacteristic(
+    IMU_UUID,
+    NIMBLE_PROPERTY::READ | NIMBLE_PROPERTY::NOTIFY
+  );
+  imuCharacteristic->setValue("PulseFrame IMU v1");
+
+  // Read-only hardware status: distinguishes an installed IMU characteristic
+  // from an actually detected MPU6050. Kept separate from binary notifications.
+  imuStatusCharacteristic = service->createCharacteristic(
+    IMU_STATUS_UUID,
+    NIMBLE_PROPERTY::READ
+  );
+  imuStatusCharacteristic->setValue(imuAvailable ? "IMU_READY" : "NO_IMU");
+
   if (!bleServer->start()) {
     Serial.println("ERROR: BLE GATT server failed to start.");
-    while (true) { delay(1000); }
+    while (true) delay(1000);
   }
 
   NimBLEAdvertising* advertising = NimBLEDevice::getAdvertising();
@@ -247,6 +349,7 @@ void setup() {
   advertising->start();
 
   Serial.println("PulseFrame is advertising over BLE.");
+  Serial.println(imuAvailable ? "Sensors: MAX30102 + MPU6050" : "Sensors: MAX30102 only");
   Serial.println("Connect from the PulseFrame web dashboard.");
 }
 
@@ -254,10 +357,11 @@ void setup() {
 void loop() {
   processControlCommand();
 
-  // Drain the MAX30102 FIFO continuously, even when not streaming,
-  // so old samples cannot accumulate between recording sessions.
-  drainSensorFifo(streaming && clientConnected);
+  // Keep the MAX30102 FIFO drained continuously to prevent overflow.
+  drainPpgFifo(streaming && clientConnected);
 
-  // Keep BLE and sensor tasks responsive.
+  // Read and notify one IMU sample every 40 ms (25 Hz).
+  serviceImuSchedule();
+
   delay(1);
 }

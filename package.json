@@ -1,10 +1,10 @@
 {
   "name": "pulseframe-ble-mvp",
-  "version": "0.2.2",
+  "version": "3.0.0",
   "private": true,
   "type": "module",
-  "description": "PulseFrame BLE smart-eyewear PPG monitor \u2014 M2.5.5 optical contact detection and SpO2 quality gating",
+  "description": "PulseFrame smart-eyewear PPG + IMU monitor \u2014 M3.0.0 motion-aware acquisition",
   "scripts": {
-    "test": "node tests/protocol_processor_test.mjs && node tests/session_validation_test.mjs && node tests/contact_monitor_test.mjs"
+    "test": "node tests/protocol_processor_test.mjs && node tests/session_validation_test.mjs && node tests/contact_monitor_test.mjs && node tests/imu_motion_test.mjs && node tests/m3_firmware_static_test.mjs"
   }
 }

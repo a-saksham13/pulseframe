@@ -6,6 +6,7 @@ import {
 } from './database.js';
 import { PpgProcessor } from './processor.js';
 import { ContactMonitor, CONTACT_STATUS } from './contact-monitor.js';
+import { MotionProcessor } from './motion.js';
 import { drawWaveform, drawTrend } from './charts.js';
 import { protocolLabel, inspectSampleIndex, summarizeSession } from './session-validation.js';
 
@@ -21,10 +22,20 @@ const state = {
   activeSession: null,
   sessionStartWallTime: 0,
   pendingSamples: [],
+  pendingImuSamples: [],
   nextChunkNo: 0,
   writeQueue: Promise.resolve(),
   processor: new PpgProcessor(SAMPLE_RATE),
   contactMonitor: new ContactMonitor(SAMPLE_RATE),
+  motionProcessor: new MotionProcessor(25),
+  lastMotionMetric: null,
+  motionHistory: [],
+  imuLastElapsedMs: null,
+  imuMissingSamples: 0,
+  imuDuplicateSamples: 0,
+  imuInvalidSamples: 0,
+  imuDisplayAccel: [],
+  imuDisplayGyro: [],
   lastContactStatus: CONTACT_STATUS.WARMING_UP,
   contactEvents: [],
   activeContactEvent: null,
@@ -42,6 +53,7 @@ const state = {
 
 let durationTimer = null;
 let chartFramePending = false;
+let motionChartFramePending = false;
 
 function setText(id, value) {
   const el = $(id);
@@ -61,7 +73,11 @@ function updateConnectionUi(connected, deviceName = 'PulseFrame') {
   $('disconnectButton').disabled = !connected;
   $('startButton').disabled = !connected || state.recording;
   $('stopButton').disabled = !state.recording;
-  if (!connected) setText('streamStatus', 'Waiting for device');
+  if (!connected) {
+    setText('streamStatus', 'Waiting for device');
+    setText('imuAvailabilityValue', 'DISCONNECTED');
+    setText('imuAvailabilityFoot', 'Connect PulseFrame to check the MPU6050');
+  }
 }
 
 function updateRecordingUi() {
@@ -69,10 +85,12 @@ function updateRecordingUi() {
   $('stopButton').disabled = !state.recording;
   $('locationSelect').disabled = state.recording;
   $('protocolSelect').disabled = state.recording;
+  $('activityConditionSelect').disabled = state.recording;
   $('sessionNotes').disabled = state.recording;
   $('recordingBadge').textContent = state.recording ? 'RECORDING' : 'IDLE';
   $('recordingBadge').classList.toggle('recording', state.recording);
-  setText('streamStatus', state.recording ? 'Receiving PPG data' : (state.connected ? 'Connected · idle' : 'Waiting for device'));
+  const streamLabel = state.ble?.imuAvailable ? 'PPG + IMU' : 'PPG only';
+  setText('streamStatus', state.recording ? `Receiving ${streamLabel}` : (state.connected ? 'Connected · idle' : 'Waiting for device'));
 }
 
 function scheduleLiveChart() {
@@ -93,6 +111,170 @@ function pushDisplay(redFiltered, irFiltered) {
   if (state.redDisplay.length > DISPLAY_SAMPLES) state.redDisplay.shift();
   if (state.irDisplay.length > DISPLAY_SAMPLES) state.irDisplay.shift();
   scheduleLiveChart();
+}
+
+function scheduleMotionChart() {
+  if (motionChartFramePending) return;
+  motionChartFramePending = true;
+  requestAnimationFrame(() => {
+    motionChartFramePending = false;
+    drawWaveform($('motionChart'), [
+      { values: state.imuDisplayAccel },
+      { values: state.imuDisplayGyro }
+    ], ['Dynamic accel RMS (mg)', 'Gyro RMS (deg/s) · last 4 s']);
+  });
+}
+
+function updateMotionUi(metric, connected = state.connected) {
+  if (!connected) {
+    setText('imuAvailabilityValue', 'DISCONNECTED');
+    setText('imuAvailabilityFoot', 'Connect PulseFrame to check the MPU6050');
+    setText('motionStateValue', '--');
+    setText('motionScoreValue', '--');
+    setText('accelRmsValue', '--');
+    setText('gyroRmsValue', '--');
+    return;
+  }
+  setText('imuAvailabilityValue', state.ble?.imuAvailable ? 'READY' : 'NOT FOUND');
+  setText('imuAvailabilityFoot', state.ble?.imuAvailable
+    ? 'MPU6050 notifications enabled · nominal 25 Hz'
+    : 'PPG can run, but IMU data is unavailable');
+  if (!metric) {
+    setText('motionStateValue', state.ble?.imuAvailable ? 'WARMING UP' : 'UNAVAILABLE');
+    setText('motionScoreValue', '--');
+    setText('accelRmsValue', '--');
+    setText('gyroRmsValue', '--');
+    const card = $('motionStateCard');
+    if (card) {
+      card.classList.remove('motion-active', 'motion-rest');
+    }
+    return;
+  }
+  setText('motionStateValue', (metric.state || 'WARMING_UP').replaceAll('_', ' '));
+  setText('motionScoreValue', Number.isFinite(metric.motionScore) ? metric.motionScore.toFixed(0) : '--');
+  setText('accelRmsValue', Number.isFinite(metric.accelDynamicRmsMg) ? metric.accelDynamicRmsMg.toFixed(1) : '--');
+  setText('gyroRmsValue', Number.isFinite(metric.gyroDynamicRmsDps) ? metric.gyroDynamicRmsDps.toFixed(1) : '--');
+  setText('imuAvailabilityFoot', `25 Hz · ${metric.sampleCount || 0} samples in rolling window`);
+  const card = $('motionStateCard');
+  if (card) {
+    card.classList.toggle('motion-active', metric.state && metric.state !== 'REST_LIKE' && metric.state !== 'WARMING_UP');
+    card.classList.toggle('motion-rest', metric.state === 'REST_LIKE');
+  }
+}
+
+function processImuPacket(packet) {
+  if (!state.recording || !state.activeSession) return;
+  for (const sample of packet.samples) {
+    if (!Number.isFinite(sample.elapsedMs) || sample.elapsedMs < 0) {
+      state.imuInvalidSamples++;
+      continue;
+    }
+    if (state.imuLastElapsedMs !== null) {
+      const delta = sample.elapsedMs - state.imuLastElapsedMs;
+      if (delta <= 0) {
+        state.imuDuplicateSamples++;
+        continue;
+      }
+      // Firmware targets 25 Hz (40 ms). Allow notification jitter; record a
+      // discontinuity only when the elapsed-time delta exceeds 1.5 periods.
+      if (delta > 60) {
+        const missing = Math.max(1, Math.round(delta / 40) - 1);
+        state.imuMissingSamples += missing;
+        state.activeSession.signalEvents.push({
+          type: 'imu_sample_gap',
+          startTimeSeconds: state.imuLastElapsedMs / 1000,
+          endTimeSeconds: sample.elapsedMs / 1000,
+          durationSeconds: delta / 1000,
+          missingSamples: missing,
+          reason: 'IMU notification elapsed-time discontinuity; motion window reset'
+        });
+        state.motionProcessor.reset();
+        state.lastMotionMetric = null;
+        state.motionHistory = [];
+        state.imuDisplayAccel = [];
+        state.imuDisplayGyro = [];
+        scheduleMotionChart();
+        updateMotionUi(null);
+      }
+    }
+    state.imuLastElapsedMs = sample.elapsedMs;
+
+    const motion = state.motionProcessor.push({
+      elapsedMs: sample.elapsedMs,
+      axMg: sample.axMg,
+      ayMg: sample.ayMg,
+      azMg: sample.azMg,
+      gxDps: sample.gxDpsX10 / 10,
+      gyDps: sample.gyDpsX10 / 10,
+      gzDps: sample.gzDpsX10 / 10
+    });
+    if (motion.accepted === false) {
+      state.imuDuplicateSamples++;
+      continue;
+    }
+
+    const stored = {
+      elapsedMs: sample.elapsedMs,
+      timeSeconds: sample.elapsedMs / 1000,
+      axMg: sample.axMg,
+      ayMg: sample.ayMg,
+      azMg: sample.azMg,
+      gxDpsX10: sample.gxDpsX10,
+      gyDpsX10: sample.gyDpsX10,
+      gzDpsX10: sample.gzDpsX10,
+      motionState: motion.state,
+      motionScore: motion.motionScore,
+      accelDynamicRmsMg: motion.accelDynamicRmsMg,
+      gyroDynamicRmsDps: motion.gyroDynamicRmsDps,
+      walkingPeriodicity: motion.walkingPeriodicity,
+      walkingFrequencyHz: motion.walkingFrequencyHz
+    };
+    state.pendingImuSamples.push(stored);
+    state.activeSession.imuSampleCount = (state.activeSession.imuSampleCount || 0) + 1;
+    state.activeSession.imuMissingSamples = state.imuMissingSamples;
+    state.activeSession.imuDuplicateSamples = state.imuDuplicateSamples;
+    state.activeSession.imuInvalidSamples = state.imuInvalidSamples;
+    state.lastMotionMetric = motion;
+    state.motionHistory.push({
+      elapsedMs: sample.elapsedMs,
+      motionState: motion.state,
+      motionScore: motion.motionScore,
+      accelDynamicRmsMg: motion.accelDynamicRmsMg,
+      gyroDynamicRmsDps: motion.gyroDynamicRmsDps
+    });
+    if (state.motionHistory.length > 16) state.motionHistory.shift();
+
+    if (Number.isFinite(motion.motionScore)) {
+      state.activeSession.motionScoreSum = (state.activeSession.motionScoreSum || 0) + motion.motionScore;
+      state.activeSession.motionMetricCount = (state.activeSession.motionMetricCount || 0) + 1;
+      if (motion.state !== 'REST_LIKE' && motion.state !== 'WARMING_UP') {
+        state.activeSession.movingImuSamples = (state.activeSession.movingImuSamples || 0) + 1;
+      }
+      if (Number.isFinite(motion.accelDynamicRmsMg)) {
+        state.activeSession.accelDynamicRmsSum = (state.activeSession.accelDynamicRmsSum || 0) + motion.accelDynamicRmsMg;
+        state.activeSession.accelDynamicRmsCount = (state.activeSession.accelDynamicRmsCount || 0) + 1;
+      }
+      if (Number.isFinite(motion.gyroDynamicRmsDps)) {
+        state.activeSession.gyroDynamicRmsSum = (state.activeSession.gyroDynamicRmsSum || 0) + motion.gyroDynamicRmsDps;
+        state.activeSession.gyroDynamicRmsCount = (state.activeSession.gyroDynamicRmsCount || 0) + 1;
+      }
+      const counts = state.activeSession.motionStateCounts || (state.activeSession.motionStateCounts = {});
+      counts[motion.state] = (counts[motion.state] || 0) + 1;
+    }
+
+    if (Number.isFinite(motion.accelDynamicRmsMg)) {
+      state.imuDisplayAccel.push(motion.accelDynamicRmsMg);
+      state.imuDisplayGyro.push(motion.gyroDynamicRmsDps ?? 0);
+      if (state.imuDisplayAccel.length > 100) state.imuDisplayAccel.shift();
+      if (state.imuDisplayGyro.length > 100) state.imuDisplayGyro.shift();
+      scheduleMotionChart();
+    }
+    updateMotionUi(motion);
+    setText('imuSampleCountValue', String(state.activeSession.imuSampleCount));
+    setText('imuMissingCountValue', String(state.imuMissingSamples));
+
+    if (state.pendingImuSamples.length >= 64) flushSamples();
+  }
 }
 
 function updateMetricUi(metric) {
@@ -230,13 +412,14 @@ function handleContactTransition(contact, sampleIndex) {
   state.lastContactStatus = contact.status;
 }
 
-function enqueueChunk(samples) {
-  if (!state.activeSession || samples.length === 0) return state.writeQueue;
+function enqueueChunk(samples, imuSamples = []) {
+  if (!state.activeSession || (samples.length === 0 && imuSamples.length === 0)) return state.writeQueue;
   const chunk = {
     sessionId: state.activeSession.id,
     chunkNo: state.nextChunkNo++,
     savedAt: Date.now(),
-    samples
+    samples,
+    imuSamples
   };
   state.writeQueue = state.writeQueue.then(() => addChunk(chunk)).catch(error => {
     console.error('IndexedDB chunk save failed:', error);
@@ -246,9 +429,10 @@ function enqueueChunk(samples) {
 }
 
 function flushSamples() {
-  if (!state.pendingSamples.length) return state.writeQueue;
+  if (!state.pendingSamples.length && !state.pendingImuSamples.length) return state.writeQueue;
   const samples = state.pendingSamples.splice(0, state.pendingSamples.length);
-  return enqueueChunk(samples);
+  const imuSamples = state.pendingImuSamples.splice(0, state.pendingImuSamples.length);
+  return enqueueChunk(samples, imuSamples);
 }
 
 function persistSessionMetadata() {
@@ -319,14 +503,31 @@ function processPacket(packet) {
       : { redFiltered: 0, irFiltered: 0, metric: null };
     if (validForHr) pushDisplay(processed.redFiltered, processed.irFiltered);
 
+    const ppgTimeSeconds = sample.sampleIndex / SAMPLE_RATE;
+    const ppgElapsedMs = ppgTimeSeconds * 1000;
+    // Associate each PPG sample with the closest preceding IMU feature (never
+    // a future IMU sample). A 200 ms max age is about five IMU periods.
+    let associatedMotion = null;
+    for (let i = state.motionHistory.length - 1; i >= 0; i--) {
+      const candidate = state.motionHistory[i];
+      if (candidate.elapsedMs <= ppgElapsedMs) {
+        if (ppgElapsedMs - candidate.elapsedMs <= 200) associatedMotion = candidate;
+        break;
+      }
+    }
+    const motionAgeMs = associatedMotion ? ppgElapsedMs - associatedMotion.elapsedMs : null;
     state.pendingSamples.push({
       sampleIndex: sample.sampleIndex,
-      timeSeconds: sample.sampleIndex / SAMPLE_RATE,
+      timeSeconds: ppgTimeSeconds,
       red: sample.red,
       ir: sample.ir,
       contactStatus: contact.status,
       validForHr,
-      validForSpo2
+      validForSpo2,
+      motionElapsedMs: associatedMotion?.elapsedMs ?? null,
+      motionAgeMs,
+      motionScore: Number.isFinite(associatedMotion?.motionScore) ? associatedMotion.motionScore : null,
+      motionState: associatedMotion?.motionState || null
     });
     state.activeSession.sampleCount++;
 
@@ -360,7 +561,13 @@ function processPacket(packet) {
         ratioChannelAgreement: processed.metric.ratioChannelAgreement,
         respiratoryRate: processed.metric.respiratoryRate,
         respiratoryStatus: processed.metric.respiratoryStatus,
-        respiratoryMethods: processed.metric.respiratoryMethods || {}
+        respiratoryMethods: processed.metric.respiratoryMethods || {},
+        motionScore: Number.isFinite(associatedMotion?.motionScore) ? associatedMotion.motionScore : null,
+        motionState: associatedMotion?.motionState || 'IMU_NOT_READY',
+        motionElapsedMs: associatedMotion?.elapsedMs ?? null,
+        motionAgeMs,
+        accelDynamicRmsMg: associatedMotion?.accelDynamicRmsMg ?? null,
+        gyroDynamicRmsDps: associatedMotion?.gyroDynamicRmsDps ?? null
       };
       state.activeSession.metrics.push(metric);
       updateMetricUi({ ...processed.metric, contactStatus: contact.status, contactReason: contact.reason });
@@ -379,6 +586,8 @@ function processPacket(packet) {
   setText('contactLostCountValue', (state.activeSession.contactLostSamples || 0).toLocaleString());
   setText('hrInvalidCountValue', (state.activeSession.hrInvalidSamples || 0).toLocaleString());
   setText('spo2InvalidCountValue', (state.activeSession.spo2InvalidSamples || 0).toLocaleString());
+  setText('imuSampleCountValue', (state.activeSession.imuSampleCount || 0).toLocaleString());
+  setText('imuMissingCountValue', state.imuMissingSamples.toLocaleString());
   state.activeSession.packetCount = state.packetCount;
   state.activeSession.missingSamples = state.missingSamples;
   state.activeSession.duplicateSamples = state.duplicateSamples;
@@ -398,6 +607,7 @@ async function connectDevice() {
 
   state.ble = new PulseFrameBle({
     onSamples: processPacket,
+    onImu: processImuPacket,
     onDisconnect: () => {
       updateConnectionUi(false);
       if (state.recording) finishRecording('interrupted', false).catch(console.error);
@@ -407,6 +617,7 @@ async function connectDevice() {
 
   const deviceName = await state.ble.connect();
   updateConnectionUi(true, deviceName);
+  updateMotionUi(state.lastMotionMetric, true);
   updateRecordingUi();
 }
 
@@ -427,14 +638,30 @@ async function startRecording() {
     location: $('locationSelect').value,
     protocol: $('protocolSelect').value,
     protocolLabel: protocolLabel($('protocolSelect').value),
+    activityCondition: $('activityConditionSelect').value,
+    activityConditionLabel: activityConditionLabel($('activityConditionSelect').value),
     notes: $('sessionNotes').value.trim(),
     sampleRate: SAMPLE_RATE,
+    imuSampleRate: 25,
+    imuAvailable: state.ble.imuAvailable === true,
     status: 'recording',
     sampleCount: 0,
     missingSamples: 0,
     duplicateSamples: 0,
     invalidSampleRecords: 0,
     packetCount: 0,
+    imuSampleCount: 0,
+    imuMissingSamples: 0,
+    imuDuplicateSamples: 0,
+    imuInvalidSamples: 0,
+    motionScoreSum: 0,
+    motionMetricCount: 0,
+    movingImuSamples: 0,
+    accelDynamicRmsSum: 0,
+    accelDynamicRmsCount: 0,
+    gyroDynamicRmsSum: 0,
+    gyroDynamicRmsCount: 0,
+    motionStateCounts: {},
     contactLostSamples: 0,
     redWeakSamples: 0,
     irWeakSamples: 0,
@@ -442,19 +669,29 @@ async function startRecording() {
     spo2InvalidSamples: 0,
     signalEvents: [],
     metrics: [],
-    firmware: 'PulseFrame ESP32-C3 BLE firmware (MVP protocol v1)',
-    processing: 'PulseFrame JS ensemble M2.5.5; optical contact monitor + RED/IR SpO2 quality gates (uncalibrated) + session diagnostics',
-    appVersion: 'M2.5.5'
+    firmware: 'PulseFrame ESP32-C3 BLE firmware M3.0.0 (PPG protocol v1 + IMU protocol v1)',
+    processing: 'PulseFrame JS M2.5.5 PPG pipeline + M3.0.0 rule-based motion features; motion labels are experimental and do not automatically invalidate PPG',
+    appVersion: 'M3.0.0'
   };
 
   state.activeSession = session;
   state.activeSession.id = await createSession(session);
   state.sessionStartWallTime = Date.now();
   state.pendingSamples = [];
+  state.pendingImuSamples = [];
   state.nextChunkNo = 0;
   state.writeQueue = Promise.resolve();
   state.processor.reset();
   state.contactMonitor.reset();
+  state.motionProcessor.reset();
+  state.lastMotionMetric = null;
+  state.motionHistory = [];
+  state.imuLastElapsedMs = null;
+  state.imuMissingSamples = 0;
+  state.imuDuplicateSamples = 0;
+  state.imuInvalidSamples = 0;
+  state.imuDisplayAccel = [];
+  state.imuDisplayGyro = [];
   state.lastContactStatus = CONTACT_STATUS.WARMING_UP;
   state.contactEvents = [];
   state.activeContactEvent = null;
@@ -473,9 +710,12 @@ async function startRecording() {
   setText('contactLostCountValue', '0');
   setText('hrInvalidCountValue', '0');
   setText('spo2InvalidCountValue', '0');
+  setText('imuSampleCountValue', '0');
+  setText('imuMissingCountValue', '0');
+  updateMotionUi(null, true);
   updateContactUi({ status: CONTACT_STATUS.WARMING_UP, validForHr: false, validForSpo2: false, reason: 'Establishing initial optical baseline' });
   setText('durationValue', '00:00');
-  setText('recordingNote', `Recording ${protocolLabel(session.protocol).toLowerCase()} at ${session.location}. Keep the sensor steady.`);
+  setText('recordingNote', `Recording ${session.activityConditionLabel.toLowerCase()} at ${session.location}; ${protocolLabel(session.protocol).toLowerCase()}. PPG 100 Hz; IMU ${session.imuAvailable ? '25 Hz' : 'unavailable'}. Keep the glasses secure.`);
 
   try {
     state.recording = true;
@@ -523,6 +763,22 @@ async function finishRecording(status = 'completed', sendStop = true) {
   session.duplicateSamples = state.duplicateSamples;
   session.invalidSampleRecords = state.invalidSampleRecords;
   session.packetCount = state.packetCount;
+  session.imuMissingSamples = state.imuMissingSamples;
+  session.imuDuplicateSamples = state.imuDuplicateSamples;
+  session.imuInvalidSamples = state.imuInvalidSamples;
+  session.motionSummary = {
+    sampleCount: session.imuSampleCount || 0,
+    missingSamples: state.imuMissingSamples,
+    duplicateSamples: state.imuDuplicateSamples,
+    invalidSamples: state.imuInvalidSamples,
+    meanMotionScore: session.motionMetricCount ? session.motionScoreSum / session.motionMetricCount : null,
+    meanAccelDynamicRmsMg: session.accelDynamicRmsCount ? session.accelDynamicRmsSum / session.accelDynamicRmsCount : null,
+    meanGyroDynamicRmsDps: session.gyroDynamicRmsCount ? session.gyroDynamicRmsSum / session.gyroDynamicRmsCount : null,
+    movingWindowPercent: session.motionMetricCount ? 100 * session.movingImuSamples / session.motionMetricCount : null,
+    stateCounts: session.motionStateCounts || {},
+    sampleRateHz: 25,
+    classifier: 'M3 rule-based experimental activity labels'
+  };
   session.summary = summarizeSession(
     session.metrics,
     session.sampleCount,
@@ -535,10 +791,29 @@ async function finishRecording(status = 'completed', sendStop = true) {
   await updateSession(session);
 
   state.activeSession = null;
+  state.motionProcessor.reset();
+  state.lastMotionMetric = null;
+  state.motionHistory = [];
+  state.imuDisplayAccel = [];
+  state.imuDisplayGyro = [];
+  scheduleMotionChart();
+  updateMotionUi(null, state.connected);
   setText('recordingNote', status === 'completed' ? 'Recording saved on this phone.' : 'Recording ended early; received data was saved.');
   setText('streamStatus', state.connected ? 'Connected · idle' : 'Device disconnected');
   await renderHistory();
   await renderAnalytics();
+}
+
+const ACTIVITY_LABELS = Object.freeze({
+  rest: 'Resting / stationary',
+  head_movement: 'Gentle head movement',
+  walking: 'Walking',
+  recovery: 'Recovery after movement',
+  other: 'Other / not specified'
+});
+
+function activityConditionLabel(value) {
+  return ACTIVITY_LABELS[value] || ACTIVITY_LABELS.other;
 }
 
 function formatDuration(totalSeconds) {
@@ -573,7 +848,7 @@ async function renderHistory() {
     button.dataset.sessionId = String(session.id);
     const left = document.createElement('div');
     const title = document.createElement('strong');
-    title.textContent = `${session.location || 'unknown'} · ${protocolLabel(session.protocol)} · ${session.status || 'recording'}`;
+    title.textContent = `${session.location || 'unknown'} · ${activityConditionLabel(session.activityCondition)} · ${protocolLabel(session.protocol)} · ${session.status || 'recording'}`;
     const date = document.createElement('small');
     date.textContent = `${new Date(session.startedAt).toLocaleString()} · ${formatDuration(session.durationSeconds || 0)}`;
     left.append(title, date);
@@ -586,7 +861,9 @@ async function renderHistory() {
     const meta = document.createElement('small');
     const contactText = summary.contactLossEvents ? ` · ${summary.contactLossEvents} contact-loss event(s)` : ' · no contact-loss events';
     const coverageText = Number.isFinite(summary.reportableHrWindowPercent) ? ` · ${summary.reportableHrWindowPercent.toFixed(0)}% HR windows` : '';
-    meta.textContent = `${(session.sampleCount || 0).toLocaleString()} samples${coverageText}${contactText}`;
+    const imuText = session.imuSampleCount ? ` · ${session.imuSampleCount.toLocaleString()} IMU samples` : ' · no IMU data';
+    const motionText = Number.isFinite(session.motionSummary?.meanMotionScore) ? ` · motion ${session.motionSummary.meanMotionScore.toFixed(0)}/100` : '';
+    meta.textContent = `${(session.sampleCount || 0).toLocaleString()} PPG samples${coverageText}${contactText}${imuText}${motionText}`;
     right.append(value, meta);
     button.append(left, right);
     button.addEventListener('click', () => openSessionDetail(session.id));
@@ -611,6 +888,7 @@ async function openSessionDetail(sessionId) {
   if (!session) return;
   const chunks = await getSessionChunks(sessionId);
   const samples = chunks.flatMap(chunk => chunk.samples || []);
+  const imuSamples = chunks.flatMap(chunk => chunk.imuSamples || []);
   state.currentDetailId = Number(sessionId);
   $('historyList').hidden = true;
   $('historyEmpty').hidden = true;
@@ -624,9 +902,12 @@ async function openSessionDetail(sessionId) {
   );
   const contextLines = [
     `Protocol: ${protocolLabel(session.protocol)}`,
+    `Activity condition: ${activityConditionLabel(session.activityCondition)}`,
     `Notes: ${session.notes || 'None'}`,
     `Processing: ${session.processing || 'Not recorded'}`,
     `Contact events: ${(session.signalEvents || []).filter(event => event.type === 'contact_lost').length}`,
+    `IMU: ${imuSamples.length.toLocaleString()} samples at nominal 25 Hz`,
+    `Motion classification: experimental rule-based labels; not used to invalidate PPG`,
       ];
   $('detailContext').textContent = contextLines.join('\n');
 
@@ -657,6 +938,13 @@ async function openSessionDetail(sessionId) {
     ['SpO2-ineligible sample count', String(summary.spo2InvalidSamples || 0)],
     ['RED-weak events / samples', `${summary.redWeakEvents || 0} / ${summary.redWeakSamples || 0}`],
     ['IR-weak events / samples', `${summary.irWeakEvents || 0} / ${summary.irWeakSamples || 0}`],
+    ['IMU samples received', imuSamples.length.toLocaleString()],
+    ['IMU missing / duplicate / invalid', `${session.imuMissingSamples || 0} / ${session.imuDuplicateSamples || 0} / ${session.imuInvalidSamples || 0}`],
+    ['Mean motion score', Number.isFinite(session.motionSummary?.meanMotionScore) ? session.motionSummary.meanMotionScore.toFixed(1) : '--'],
+    ['Mean dynamic acceleration RMS', Number.isFinite(session.motionSummary?.meanAccelDynamicRmsMg) ? `${session.motionSummary.meanAccelDynamicRmsMg.toFixed(1)} mg` : '--'],
+    ['Mean dynamic gyro RMS', Number.isFinite(session.motionSummary?.meanGyroDynamicRmsDps) ? `${session.motionSummary.meanGyroDynamicRmsDps.toFixed(1)} °/s` : '--'],
+    ['Non-rest IMU rolling assessments', Number.isFinite(session.motionSummary?.movingWindowPercent) ? `${session.motionSummary.movingWindowPercent.toFixed(1)}%` : '--'],
+    ['IMU state counts', Object.entries(session.motionSummary?.stateCounts || {}).map(([key, value]) => `${key}: ${value}`).join(' · ') || '--'],
     ['RR research windows', String(summary.respiratoryConsensusWindows)],
     ['Median RR candidate', Number.isFinite(summary.medianRespiratoryCandidateBpm) ? `${summary.medianRespiratoryCandidateBpm.toFixed(1)} /min` : '--']
   ];
@@ -681,12 +969,12 @@ async function openSessionDetail(sessionId) {
   if (!events.length) {
     const empty = document.createElement('div');
     empty.className = 'inline-note';
-    empty.textContent = 'No contact-loss, weak-channel or sample-gap events recorded.';
+    empty.textContent = 'No optical-contact, PPG-sample or IMU-stream events recorded.';
     eventList.append(empty);
   } else {
     for (const event of events) {
       const row = document.createElement('div');
-      row.className = `event-row ${event.type === 'contact_lost' || event.type === 'sample_gap' ? 'event-bad' : 'event-warn'}`;
+      row.className = `event-row ${event.type === 'contact_lost' || event.type === 'sample_gap' || event.type === 'imu_sample_gap' ? 'event-bad' : 'event-warn'}`;
       const label = document.createElement('strong');
       label.textContent = String(event.type || 'signal event').replaceAll('_', ' ');
       const detail = document.createElement('span');
@@ -713,7 +1001,14 @@ async function openSessionDetail(sessionId) {
     .map(metric => ({ hr: metric.hr }));
   drawTrend($('detailHrChart'), hrPoints);
 
+  const motionStride = Math.max(1, Math.ceil(imuSamples.length / 1200));
+  drawWaveform($('detailMotionChart'), [
+    { values: imuSamples.filter((_, i) => i % motionStride === 0).map(row => row.accelDynamicRmsMg ?? 0) },
+    { values: imuSamples.filter((_, i) => i % motionStride === 0).map(row => row.gyroDynamicRmsDps ?? 0) }
+  ], ['Dynamic accel RMS (mg)', 'Gyro RMS (deg/s)']);
+
   $('exportCsvButton').onclick = () => exportSessionCsv(session, samples);
+  $('exportImuCsvButton').onclick = () => exportImuCsv(session, imuSamples);
   $('exportMetadataButton').onclick = () => exportSessionMetadata(session);
   $('deleteSessionButton').onclick = async () => {
     if (!confirm('Delete this session and its raw samples from this browser?')) return;
@@ -738,22 +1033,44 @@ function closeSessionDetail() {
 }
 
 function exportSessionCsv(session, samples) {
-  const lines = ['sample_index,time_s,red,ir,contact_status,valid_for_hr,valid_for_spo2'];
+  const lines = ['sample_index,time_s,red,ir,contact_status,valid_for_hr,valid_for_spo2,motion_elapsed_ms,motion_age_ms,motion_score,motion_state'];
   for (const sample of samples) {
     const contact = sample.contactStatus || 'legacy_unclassified';
     const validHr = sample.validForHr === undefined ? '' : (sample.validForHr ? '1' : '0');
     const validSpo2 = sample.validForSpo2 === undefined ? '' : (sample.validForSpo2 ? '1' : '0');
-    lines.push(`${sample.sampleIndex},${sample.timeSeconds.toFixed(3)},${sample.red},${sample.ir},${contact},${validHr},${validSpo2}`);
+    lines.push(`${sample.sampleIndex},${sample.timeSeconds.toFixed(3)},${sample.red},${sample.ir},${contact},${validHr},${validSpo2},${sample.motionElapsedMs ?? ''},${sample.motionAgeMs ?? ''},${sample.motionScore ?? ''},${sample.motionState ?? ''}`);
   }
   const blob = new Blob([lines.join('\n') + '\n'], { type: 'text/csv;charset=utf-8' });
   downloadBlob(blob, `pulseframe_${session.location || 'session'}_${session.id}.csv`);
+}
+
+function exportImuCsv(session, imuSamples) {
+  const lines = ['elapsed_ms,time_s,ax_mg,ay_mg,az_mg,gx_dps,gy_dps,gz_dps,accel_dynamic_rms_mg,gyro_dynamic_rms_dps,motion_score,motion_state,walking_periodicity,walking_frequency_hz'];
+  for (const sample of imuSamples) {
+    lines.push([
+      sample.elapsedMs,
+      Number(sample.timeSeconds).toFixed(3),
+      sample.axMg, sample.ayMg, sample.azMg,
+      (sample.gxDpsX10 / 10).toFixed(1),
+      (sample.gyDpsX10 / 10).toFixed(1),
+      (sample.gzDpsX10 / 10).toFixed(1),
+      sample.accelDynamicRmsMg ?? '',
+      sample.gyroDynamicRmsDps ?? '',
+      sample.motionScore ?? '',
+      sample.motionState ?? '',
+      sample.walkingPeriodicity ?? '',
+      sample.walkingFrequencyHz ?? ''
+    ].join(','));
+  }
+  const blob = new Blob([lines.join('\n') + '\n'], { type: 'text/csv;charset=utf-8' });
+  downloadBlob(blob, `pulseframe_${session.location || 'session'}_${session.id}_imu.csv`);
 }
 
 function exportSessionMetadata(session) {
   const payload = {
     exportedAt: new Date().toISOString(),
     session,
-    note: 'Contains session metadata and derived metrics. Raw samples are available in the separate CSV export.'
+    note: 'Contains session metadata and derived metrics. Export PPG CSV and IMU CSV separately for raw and aligned sensor streams.'
   };
   const blob = new Blob([JSON.stringify(payload, null, 2)], {
     type: 'application/json;charset=utf-8'
@@ -872,6 +1189,12 @@ async function renderAnalytics() {
   setText('analyticsCoverage', windowCoverage.length ? (windowCoverage.reduce((a, b) => a + b, 0) / windowCoverage.length).toFixed(1) : '--');
   setText('analyticsIntegrity', integrityValues.length ? (integrityValues.reduce((a, b) => a + b, 0) / integrityValues.length).toFixed(2) : '--');
   setText('analyticsSamples', sessions.reduce((sum, session) => sum + (session.sampleCount || 0), 0).toLocaleString());
+  setText('analyticsImuSamples', sessions.reduce((sum, session) => sum + (session.imuSampleCount || 0), 0).toLocaleString());
+  const motionSessions = sessions.filter(session => (session.imuSampleCount || 0) > 0);
+  const motionScores = motionSessions.map(session => session.motionSummary?.meanMotionScore).filter(Number.isFinite);
+  setText('analyticsMotionSessions', String(motionSessions.length));
+  setText('analyticsImuMissing', sessions.reduce((sum, session) => sum + (session.imuMissingSamples || 0), 0).toLocaleString());
+  setText('analyticsMotionScore', motionScores.length ? (motionScores.reduce((a, b) => a + b, 0) / motionScores.length).toFixed(1) : '--');
 
   const points = [];
   for (const session of [...sessions].reverse()) {
@@ -953,12 +1276,18 @@ async function initialize() {
   $('closeDetailButton').addEventListener('click', closeSessionDetail);
   $('backupButton').addEventListener('click', () => exportAllData().catch(error => setError(error.message)));
   $('sessionNotes').addEventListener('input', () => {
-    if (state.recording) setText('recordingNote', 'Session notes are fixed when recording starts. Stop and start a new session to change the protocol or notes.');
+    if (state.recording) setText('recordingNote', 'Session metadata is fixed when recording starts. Stop and start a new session to change the protocol, activity condition or notes.');
+  });
+  $('activityConditionSelect').addEventListener('change', () => {
+    if (state.recording) setText('recordingNote', 'Activity condition is fixed when recording starts.');
   });
 
   window.addEventListener('resize', scheduleLiveChart);
   drawWaveform($('liveChart'), [], []);
+  drawWaveform($('motionChart'), [], []);
+  drawWaveform($('detailMotionChart'), [], []);
   drawTrend($('analyticsChart'), []);
+  updateMotionUi(null, false);
   await renderHistory();
   await renderAnalytics();
 
