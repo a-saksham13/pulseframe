@@ -5,6 +5,9 @@ const firmware = await readFile(
   new URL('../firmware/PulseFrame_ESP32C3/PulseFrame_ESP32C3.ino', import.meta.url),
   'utf8'
 );
+const ble = await readFile(new URL('../docs/js/ble.js', import.meta.url), 'utf8');
+const app = await readFile(new URL('../docs/js/app.js', import.meta.url), 'utf8');
+const motion = await readFile(new URL('../docs/js/motion.js', import.meta.url), 'utf8');
 
 // Shared I2C bus and expected sensor addresses.
 assert.match(firmware, /Wire\.begin\(PIN_SDA, PIN_SCL\)/);
@@ -13,10 +16,17 @@ assert.match(firmware, /static constexpr int PIN_SCL = D5/);
 assert.match(firmware, /ppg\.begin\(Wire, I2C_SPEED_STANDARD\)/);
 assert.match(firmware, /mpu\.begin\(0x68, &Wire\)/);
 
-// PPG v1 remains unchanged and IMU has its own protocol/characteristics.
+// PPG v1 stays unchanged; IMU and shared-clock PPG-sync are additive.
 assert.match(firmware, /RAW_UUID\s*=\s*"9f7a0002-8f2b-4d9a-a3c1-6f5e2a1b0001"/);
 assert.match(firmware, /IMU_UUID\s*=\s*"9f7a0004-8f2b-4d9a-a3c1-6f5e2a1b0001"/);
 assert.match(firmware, /IMU_STATUS_UUID\s*=\s*"9f7a0005-8f2b-4d9a-a3c1-6f5e2a1b0001"/);
+assert.match(firmware, /PPG_SYNC_UUID\s*=\s*"9f7a0006-8f2b-4d9a-a3c1-6f5e2a1b0001"/);
+assert.match(firmware, /ppgSyncCharacteristic = service->createCharacteristic\([\s\S]*?PPG_SYNC_UUID,[\s\S]*?NIMBLE_PROPERTY::READ \| NIMBLE_PROPERTY::NOTIFY/);
+assert.match(firmware, /ppgSyncCharacteristic->setValue\(ppgSyncPacket, sizeof\(ppgSyncPacket\)\)/);
+assert.match(firmware, /ppgSyncCharacteristic->notify\(ppgSyncPacket, sizeof\(ppgSyncPacket\)\)/);
+assert.match(firmware, /ppgSampleIndex == 0 && !ppgSyncSent/);
+assert.match(firmware, /firstSampleElapsedMs = \(micros\(\) - streamStartMicros\) \/ 1000UL/);
+assert.match(firmware, /if \(ppgSyncCharacteristic\) ppgSyncCharacteristic->setValue\("PPG_SYNC_V1"\)/);
 assert.match(firmware, /imuStatusCharacteristic->setValue\(imuAvailable \? "IMU_READY" : "NO_IMU"\)/);
 
 // Sampling target and MPU setup.
@@ -25,14 +35,24 @@ assert.match(firmware, /IMU_SAMPLE_RATE_HZ = 25/);
 assert.match(firmware, /MPU6050_RANGE_4_G/);
 assert.match(firmware, /MPU6050_RANGE_500_DEG/);
 assert.match(firmware, /MPU6050_BAND_10_HZ/);
-
-// MPU is optional; PPG remains operational if the MPU is not found.
 assert.match(firmware, /WARNING: MPU6050 not detected\. PPG-only mode remains available\./);
 assert.match(firmware, /if \(!imuAvailable \|\| !imuCharacteristic/);
-
-// Conversion units must match the documented IMU protocol.
 assert.match(firmware, /accelerationToMilliG/);
 assert.match(firmware, /gyroToDeciDps/);
-assert.match(firmware, /elapsedMs/);
 
-console.log('M3 firmware static contract checks: PASS');
+// Browser must subscribe to sync and can recover a missed notification by readback.
+assert.match(ble, /ppgSync: '9f7a0006-8f2b-4d9a-a3c1-6f5e2a1b0001'/);
+assert.match(ble, /startNotifications\(\)[\s\S]*?ppgSyncAvailable = true/);
+assert.match(ble, /ppgSyncCharacteristic\.readValue\(\)/);
+assert.match(ble, /decodePpgSyncPacket/);
+assert.match(app, /firmware_shared_stream_clock_v1/);
+assert.match(app, /motionCalibrationInProgress[\s\S]*?restartCalibration\(\)/);
+assert.match(app, /associateNearestMotionSample\(ppgElapsedMs, state\.motionHistory, 120\)/);
+assert.match(app, /sharedClockTrusted/);
+assert.match(app, /ppgSyncReceived === true/);
+assert.match(motion, /session_stationary_calibration/);
+assert.match(motion, /stationaryAccelLimitMg: 5\.0/);
+assert.match(motion, /stationaryGyroLimitDps: 0\.25/);
+assert.doesNotMatch(app, /state\.motionProcessor\.reset\(\);\s*state\.ppgStreamOffsetMs = null/);
+
+console.log('M3.0.2 firmware/BLE/app static contract checks: PASS');

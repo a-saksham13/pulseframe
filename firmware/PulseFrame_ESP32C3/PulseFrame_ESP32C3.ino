@@ -1,5 +1,5 @@
 /*
-  PulseFrame M3.0.0 — PPG + IMU acquisition
+  PulseFrame M3.0.2 — PPG + IMU acquisition with explicit PPG stream-time sync
   Board: Seeed XIAO ESP32-C3
   Sensors:
     - MAX30102 (0x57) via SparkFun MAX3010x Sensor Library
@@ -14,6 +14,7 @@
   Control characteristic: 9f7a0003-8f2b-4d9a-a3c1-6f5e2a1b0001 (write)
   IMU characteristic: 9f7a0004-8f2b-4d9a-a3c1-6f5e2a1b0001 (notify)
   IMU status: 9f7a0005-8f2b-4d9a-a3c1-6f5e2a1b0001 (read)
+  PPG stream sync: 9f7a0006-8f2b-4d9a-a3c1-6f5e2a1b0001 (notify)
 
   Control payload:
     0x01 = start PPG + IMU streaming
@@ -34,7 +35,9 @@
     bytes 14..19: gyro X/Y/Z, signed int16, 0.1 degree/second
 
   IMU sampling/transmission: 25 Hz. PPG sampling: 100 Hz.
-  The shared elapsed-time origin is useful for Phase 3 motion/PPG correlation.
+  PPG sync protocol v1 (8 bytes): 'T', version=1, 2 reserved bytes,
+    first PPG sample elapsed milliseconds since shared stream start (u32 LE).
+  This lets the browser align the PPG sample-index timeline with IMU elapsed_ms.
   It is not a precision synchronization scheme for PTT.
 */
 
@@ -66,12 +69,14 @@ static const char* RAW_UUID     = "9f7a0002-8f2b-4d9a-a3c1-6f5e2a1b0001";
 static const char* CONTROL_UUID = "9f7a0003-8f2b-4d9a-a3c1-6f5e2a1b0001";
 static const char* IMU_UUID     = "9f7a0004-8f2b-4d9a-a3c1-6f5e2a1b0001";
 static const char* IMU_STATUS_UUID = "9f7a0005-8f2b-4d9a-a3c1-6f5e2a1b0001";
+static const char* PPG_SYNC_UUID = "9f7a0006-8f2b-4d9a-a3c1-6f5e2a1b0001";
 
 NimBLEServer* bleServer = nullptr;
 NimBLECharacteristic* rawCharacteristic = nullptr;
 NimBLECharacteristic* controlCharacteristic = nullptr;
 NimBLECharacteristic* imuCharacteristic = nullptr;
 NimBLECharacteristic* imuStatusCharacteristic = nullptr;
+NimBLECharacteristic* ppgSyncCharacteristic = nullptr;
 
 volatile bool clientConnected = false;
 volatile bool streaming = false;
@@ -97,11 +102,13 @@ static uint32_t ppgSampleIndex = 0;
 static uint32_t streamStartMicros = 0;
 static uint32_t nextImuSampleMicros = 0;
 static uint32_t imuSampleCount = 0;
+static bool ppgSyncSent = false;
 
 static uint32_t firstPpgIndexInPacket = 0;
 static uint8_t ppgSamplesInPacket = 0;
 static uint8_t ppgPacket[20];
 static uint8_t imuPacket[20];
+static uint8_t ppgSyncPacket[8];
 
 static void writeU32LE(uint8_t* dest, uint32_t value) {
   dest[0] = static_cast<uint8_t>(value & 0xFF);
@@ -161,11 +168,30 @@ static void sendPpgPacket() {
   resetPpgPacket();
 }
 
+static void sendPpgStreamSync(uint32_t firstSampleElapsedMs) {
+  if (!ppgSyncCharacteristic || !clientConnected || !streaming || ppgSyncSent) return;
+  ppgSyncPacket[0] = 0x54;  // 'T'
+  ppgSyncPacket[1] = 0x01;  // stream-sync protocol v1
+  ppgSyncPacket[2] = 0x00;  // reserved
+  ppgSyncPacket[3] = 0x00;  // reserved
+  writeU32LE(&ppgSyncPacket[4], firstSampleElapsedMs);
+  ppgSyncCharacteristic->setValue(ppgSyncPacket, sizeof(ppgSyncPacket));
+  ppgSyncCharacteristic->notify(ppgSyncPacket, sizeof(ppgSyncPacket));
+  ppgSyncSent = true;
+}
+
 static void appendPpgSample(uint32_t red, uint32_t ir) {
   if (!streaming || !clientConnected) return;
 
   if (ppgSamplesInPacket == 0) {
     firstPpgIndexInPacket = ppgSampleIndex;
+  }
+  if (ppgSampleIndex == 0 && !ppgSyncSent) {
+    // Timestamp the first actual MAX30102 FIFO sample against the same
+    // firmware stream clock used by the IMU. The browser adds this offset to
+    // PPG's local sample-index timeline before associating motion features.
+    const uint32_t firstSampleElapsedMs = (micros() - streamStartMicros) / 1000UL;
+    sendPpgStreamSync(firstSampleElapsedMs);
   }
 
   const size_t offset = 8 + (static_cast<size_t>(ppgSamplesInPacket) * 6);
@@ -234,6 +260,8 @@ static void beginStreaming() {
   drainPpgFifo(false);
   ppgSampleIndex = 0;
   imuSampleCount = 0;
+  ppgSyncSent = false;
+  if (ppgSyncCharacteristic) ppgSyncCharacteristic->setValue("PPG_SYNC_V1");
   resetPpgPacket();
 
   streamStartMicros = micros();
@@ -272,7 +300,7 @@ void setup() {
   Serial.begin(115200);
   delay(500);
   Serial.println();
-  Serial.println("PulseFrame M3.0.0 starting...");
+  Serial.println("PulseFrame M3.0.2 starting...");
 
   // Both optical PPG and MPU6050 share this one I2C bus.
   // Their normal 7-bit addresses differ: MAX30102=0x57, MPU6050=0x68.
@@ -337,6 +365,12 @@ void setup() {
   );
   imuStatusCharacteristic->setValue(imuAvailable ? "IMU_READY" : "NO_IMU");
 
+  ppgSyncCharacteristic = service->createCharacteristic(
+    PPG_SYNC_UUID,
+    NIMBLE_PROPERTY::READ | NIMBLE_PROPERTY::NOTIFY
+  );
+  ppgSyncCharacteristic->setValue("PPG_SYNC_V1");
+
   if (!bleServer->start()) {
     Serial.println("ERROR: BLE GATT server failed to start.");
     while (true) delay(1000);
@@ -348,7 +382,7 @@ void setup() {
   advertising->enableScanResponse(true);
   advertising->start();
 
-  Serial.println("PulseFrame is advertising over BLE.");
+  Serial.println("PulseFrame is advertising over BLE (PPG sync v1 enabled).");
   Serial.println(imuAvailable ? "Sensors: MAX30102 + MPU6050" : "Sensors: MAX30102 only");
   Serial.println("Connect from the PulseFrame web dashboard.");
 }

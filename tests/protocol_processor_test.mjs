@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { decodePpgPacket } from '../docs/js/ble.js';
+import { decodePpgPacket, decodePpgSyncPacket } from '../docs/js/ble.js';
 import { PpgProcessor, analyzePpgWindow, bandpassPpg } from '../docs/js/processor.js';
 
 function putU18(bytes, offset, value) {
@@ -25,6 +25,15 @@ assert.deepEqual(decoded.samples, [
   { sampleIndex: 1234, red: 100123, ir: 200234 },
   { sampleIndex: 1235, red: 100456, ir: 200567 }
 ]);
+
+// Shared firmware-clock PPG sync decoder.
+const syncBytes = new Uint8Array(8);
+syncBytes[0] = 0x54;
+syncBytes[1] = 0x01;
+new DataView(syncBytes.buffer).setUint32(4, 4013, true);
+assert.deepEqual(decodePpgSyncPacket(new DataView(syncBytes.buffer)), {
+  firstSampleElapsedMs: 4013
+});
 
 // The HR-specific and morphology-specific filter branches must both run.
 const probe = Array.from({ length: 1200 }, (_, i) => 100000 + 120 * Math.sin(2 * Math.PI * 1.2 * i / 100));

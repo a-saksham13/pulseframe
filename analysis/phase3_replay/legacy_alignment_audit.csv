@@ -1,0 +1,5 @@
+session,condition,ppg_samples,imu_samples,ppg_samples_with_saved_motion_match,ppg_motion_match_percent,first_imu_elapsed_ms
+17,rest,6052,1511,6047,99.91738268341044,43
+18,head movement,6047,1510,0,0.0,4013
+19,walking,10398,2596,0,0.0,4013
+20,recovery,5423,1354,0,0.0,4013

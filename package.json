@@ -1,9 +1,9 @@
 {
   "name": "pulseframe-ble-mvp",
-  "version": "3.0.0",
+  "version": "3.0.2",
   "private": true,
   "type": "module",
-  "description": "PulseFrame smart-eyewear PPG + IMU monitor \u2014 M3.0.0 motion-aware acquisition",
+  "description": "PulseFrame smart-eyewear PPG + IMU monitor \u2014 M3.0.2 session-calibrated motion and shared-clock alignment",
   "scripts": {
     "test": "node tests/protocol_processor_test.mjs && node tests/session_validation_test.mjs && node tests/contact_monitor_test.mjs && node tests/imu_motion_test.mjs && node tests/m3_firmware_static_test.mjs"
   }

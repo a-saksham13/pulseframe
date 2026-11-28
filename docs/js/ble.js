@@ -3,17 +3,22 @@ export const BLE_UUIDS = Object.freeze({
   raw: '9f7a0002-8f2b-4d9a-a3c1-6f5e2a1b0001',
   control: '9f7a0003-8f2b-4d9a-a3c1-6f5e2a1b0001',
   imu: '9f7a0004-8f2b-4d9a-a3c1-6f5e2a1b0001',
-  imuStatus: '9f7a0005-8f2b-4d9a-a3c1-6f5e2a1b0001'
+  imuStatus: '9f7a0005-8f2b-4d9a-a3c1-6f5e2a1b0001',
+  ppgSync: '9f7a0006-8f2b-4d9a-a3c1-6f5e2a1b0001'
 });
 
 export class PulseFrameBle {
-  constructor({ onSamples, onImu, onDisconnect, onStatus }) {
+  constructor({ onSamples, onImu, onPpgSync, onDisconnect, onStatus }) {
     this.device = null;
     this.server = null;
     this.rawCharacteristic = null;
     this.controlCharacteristic = null;
     this.imuCharacteristic = null;
     this.imuStatusCharacteristic = null;
+    this.ppgSyncCharacteristic = null;
+    this.ppgSyncAvailable = false;
+    this.ppgSyncNotificationCount = 0;
+    this.lastPpgSync = null;
     this.imuAvailable = false;
     this.imuNotificationCount = 0;
     this.imuDecodeErrorCount = 0;
@@ -21,10 +26,12 @@ export class PulseFrameBle {
     this.lastImuNotificationAt = null;
     this.onSamples = onSamples;
     this.onImu = onImu;
+    this.onPpgSync = onPpgSync;
     this.onDisconnect = onDisconnect;
     this.onStatus = onStatus;
     this.handlePpgValueChanged = this.handlePpgValueChanged.bind(this);
     this.handleImuValueChanged = this.handleImuValueChanged.bind(this);
+    this.handlePpgSyncValueChanged = this.handlePpgSyncValueChanged.bind(this);
     this.handleDisconnected = this.handleDisconnected.bind(this);
   }
 
@@ -53,6 +60,18 @@ export class PulseFrameBle {
 
     this.rawCharacteristic.addEventListener('characteristicvaluechanged', this.handlePpgValueChanged);
     await this.rawCharacteristic.startNotifications();
+
+    // M3.0.2 adds an explicit first-PPG-sample timestamp on the same firmware
+    // clock used by IMU protocol v1. Older firmware remains PPG-compatible.
+    try {
+      this.ppgSyncCharacteristic = await service.getCharacteristic(BLE_UUIDS.ppgSync);
+      this.ppgSyncCharacteristic.addEventListener('characteristicvaluechanged', this.handlePpgSyncValueChanged);
+      await this.ppgSyncCharacteristic.startNotifications();
+      this.ppgSyncAvailable = true;
+    } catch (syncError) {
+      this.ppgSyncCharacteristic = null;
+      this.ppgSyncAvailable = false;
+    }
 
     // IMU is an additive characteristic. Keep PPG-only compatibility with an
     // older M2.5.x firmware, but clearly report when IMU data is unavailable.
@@ -91,9 +110,21 @@ export class PulseFrameBle {
   handlePpgValueChanged(event) {
     try {
       const decoded = decodePpgPacket(event.target.value);
-      if (decoded) this.onSamples?.(decoded);
+      if (decoded) this.onSamples?.({ ...decoded, receivedAtPerfMs: performance.now() });
     } catch (error) {
       this.onStatus?.('PPG packet decode error: ' + error.message);
+    }
+  }
+
+  handlePpgSyncValueChanged(event) {
+    try {
+      const decoded = decodePpgSyncPacket(event?.target?.value);
+      if (!decoded) return;
+      this.ppgSyncNotificationCount++;
+      this.lastPpgSync = decoded;
+      this.onPpgSync?.({ ...decoded, source: 'notification', receivedAtPerfMs: performance.now() });
+    } catch (error) {
+      this.onStatus?.('PPG time-sync notification error: ' + error.message);
     }
   }
 
@@ -124,6 +155,10 @@ export class PulseFrameBle {
   getDiagnostics() {
     return {
       imuAvailable: this.imuAvailable,
+      ppgSyncAvailable: this.ppgSyncAvailable,
+      ppgSyncNotifications: this.ppgSyncNotificationCount,
+      ppgSyncReceived: Boolean(this.lastPpgSync),
+      ppgSyncElapsedMs: this.lastPpgSync?.firstSampleElapsedMs ?? null,
       imuNotifications: this.imuNotificationCount,
       imuDecodeErrors: this.imuDecodeErrorCount,
       lastImuNotificationBytes: this.lastImuNotificationBytes,
@@ -136,6 +171,9 @@ export class PulseFrameBle {
     this.controlCharacteristic = null;
     this.imuCharacteristic = null;
     this.imuStatusCharacteristic = null;
+    this.ppgSyncCharacteristic = null;
+    this.ppgSyncAvailable = false;
+    this.lastPpgSync = null;
     this.imuAvailable = false;
     this.server = null;
     this.onDisconnect?.();
@@ -144,7 +182,29 @@ export class PulseFrameBle {
 
   async startStream() {
     if (!this.controlCharacteristic) throw new Error('Connect to PulseFrame first.');
+    this.lastPpgSync = null;
     await this.writeControl(0x01);
+
+    // Notifications are preferred. The firmware also stores the sync packet
+    // in the readable characteristic so a missed notification can be recovered.
+    if (this.ppgSyncCharacteristic) {
+      const deadline = performance.now() + 1500;
+      while (!this.lastPpgSync && performance.now() < deadline) {
+        try {
+          const view = await this.ppgSyncCharacteristic.readValue();
+          const decoded = decodePpgSyncPacket(view);
+          if (decoded) {
+            this.lastPpgSync = decoded;
+            this.onPpgSync?.({ ...decoded, source: 'readback', receivedAtPerfMs: performance.now() });
+            break;
+          }
+        } catch (error) {
+          // A transient read failure should not stop otherwise-valid PPG/IMU streaming.
+        }
+        await new Promise(resolve => setTimeout(resolve, 80));
+      }
+    }
+    return !this.ppgSyncAvailable || Boolean(this.lastPpgSync);
   }
 
   async stopStream() {
@@ -164,6 +224,17 @@ export class PulseFrameBle {
   async disconnect() {
     if (this.device?.gatt?.connected) this.device.gatt.disconnect();
   }
+}
+
+/**
+ * PPG stream-sync protocol v1 (8 bytes): 'T', version=1, 2 reserved bytes,
+ * first PPG sample's elapsed milliseconds since firmware stream start (u32 LE).
+ */
+export function decodePpgSyncPacket(view) {
+  if (!(view instanceof DataView) || view.byteLength !== 8) return null;
+  if (view.getUint8(0) !== 0x54) return null;
+  if (view.getUint8(1) !== 0x01) throw new Error('Unsupported PPG sync protocol version');
+  return { firstSampleElapsedMs: view.getUint32(4, true) };
 }
 
 /** Existing PPG protocol v1 decoder — unchanged from M2.5.x. */

@@ -1,6 +1,6 @@
-# PulseFrame BLE protocol — M3.0.0
+# PulseFrame BLE protocol — M3.0.2
 
-The existing PPG characteristic and control command are unchanged. M3 adds an IMU notification characteristic and a separate read-only IMU hardware-status characteristic to the existing GATT service.
+M3.0.2 retains the PPG v1, IMU v1 and START/STOP control payloads. It adds a dedicated PPG stream-sync characteristic so the browser can place PPG sample-index time and IMU elapsed time on the same ESP32 stream clock.
 
 ## GATT service
 
@@ -11,10 +11,13 @@ The existing PPG characteristic and control command are unchanged. M3 adds an IM
 | Control | `9f7a0003-8f2b-4d9a-a3c1-6f5e2a1b0001` | Read, Write |
 | IMU | `9f7a0004-8f2b-4d9a-a3c1-6f5e2a1b0001` | Read, Notify |
 | IMU status | `9f7a0005-8f2b-4d9a-a3c1-6f5e2a1b0001` | Read |
+| PPG stream sync | `9f7a0006-8f2b-4d9a-a3c1-6f5e2a1b0001` | Read, Notify |
 
 Device local name: `PulseFrame`.
 
-The read-only IMU status characteristic contains the ASCII string `IMU_READY` or `NO_IMU`. It lets the browser distinguish an installed GATT characteristic from an MPU6050 that was actually detected during firmware startup. This status is kept separate from binary IMU notifications.
+The IMU status characteristic contains ASCII `IMU_READY` or `NO_IMU`.
+
+The PPG stream-sync characteristic initially contains ASCII `PPG_SYNC_V1`. At stream start, firmware resets it to this marker. When the first actual PPG FIFO sample is read, firmware replaces its value with the 8-byte sync packet below and sends a notification. The browser subscribes before START and also polls the readable characteristic briefly after START, so a missed notification can be recovered by read-back.
 
 ## Control characteristic
 
@@ -23,11 +26,11 @@ Write exactly one byte:
 - `0x01`: start PPG and IMU streaming; reset the PPG sample index and shared stream time origin.
 - `0x02`: stop both streams; firmware flushes a final partial PPG packet.
 
-The browser subscribes to PPG and IMU notifications before issuing `0x01`.
+The browser subscribes to PPG, PPG-sync and IMU notifications before issuing `0x01`.
 
 ## PPG notification — protocol v1 (unchanged)
 
-All multi-byte fields use little-endian encoding.
+All multi-byte fields are little-endian.
 
 | Byte offset | Size | Meaning |
 |---:|---:|---|
@@ -41,44 +44,60 @@ All multi-byte fields use little-endian encoding.
 | 14 | 3 | RED sample 1, if count = 2 |
 | 17 | 3 | IR sample 1, if count = 2 |
 
-Notification length is `8 + 6 * sample_count` bytes. Two PPG samples use 20 bytes and fit the default ATT MTU 23 notification payload.
+Length is `8 + 6 * sample_count` bytes. Two PPG samples use 20 bytes, fitting the default ATT MTU 23 notification payload. Nominal PPG sampling is 100 Hz.
 
-Nominal PPG sampling: 100 Hz. Relative PPG time: `sample_index / 100` seconds.
+## IMU notification — protocol v1 (unchanged)
 
-## IMU notification — protocol v1 (new in M3)
-
-Each notification is exactly 20 bytes and contains one MPU6050 sample.
+Each notification is 20 bytes and contains one MPU6050 sample.
 
 | Byte offset | Size | Meaning |
 |---:|---:|---|
 | 0 | 1 | Magic byte `0x49` (`I`) |
 | 1 | 1 | IMU protocol version `0x01` |
-| 2 | 1 | Flags; bit 0 set means a valid IMU sample |
+| 2 | 1 | Flags; bit 0 set means valid sample |
 | 3 | 1 | Reserved; zero |
-| 4 | 4 | Elapsed milliseconds from the shared stream-start time (`uint32`) |
-| 8 | 2 | Acceleration X, signed int16, milli-g (mg) |
-| 10 | 2 | Acceleration Y, signed int16, milli-g (mg) |
-| 12 | 2 | Acceleration Z, signed int16, milli-g (mg) |
+| 4 | 4 | Elapsed milliseconds from shared stream start (`uint32`) |
+| 8 | 2 | Acceleration X, signed int16, milli-g |
+| 10 | 2 | Acceleration Y, signed int16, milli-g |
+| 12 | 2 | Acceleration Z, signed int16, milli-g |
 | 14 | 2 | Gyroscope X, signed int16, 0.1 degree/second |
 | 16 | 2 | Gyroscope Y, signed int16, 0.1 degree/second |
 | 18 | 2 | Gyroscope Z, signed int16, 0.1 degree/second |
 
-Nominal IMU read/notification schedule: 25 Hz (40 ms period). The MPU6050 is polled by the ESP32 at this schedule with its 10 Hz digital low-pass filter enabled. Relative IMU time: `elapsed_ms / 1000` seconds.
+Nominal IMU acquisition/notification rate: 25 Hz (40 ms period). The MPU6050 is configured with a 10 Hz digital low-pass filter.
 
-The shared time origin supports coarse Phase 3 correlation between motion and PPG. PPG time is derived from the MAX30102 sample index at nominal 100 Hz; IMU time is the ESP32 elapsed time at the 25 Hz read schedule. This is not a precision hardware synchronization scheme and must not be used to claim PTT accuracy.
+## PPG stream-sync notification — protocol v1 (new in M3.0.2)
 
-## I2C bus
+Exactly 8 bytes; all multi-byte fields are little-endian.
 
-Both sensors share the XIAO ESP32-C3 I2C bus:
+| Byte offset | Size | Meaning |
+|---:|---:|---|
+| 0 | 1 | Magic byte `0x54` (`T`) |
+| 1 | 1 | Sync protocol version `0x01` |
+| 2 | 1 | Reserved; zero |
+| 3 | 1 | Reserved; zero |
+| 4 | 4 | Elapsed milliseconds from shared stream start to the first actual PPG sample (`uint32`) |
+
+The first PPG sample has sample index 0. The browser computes the nominal PPG time for sample `i` as:
+
+`ppg_elapsed_ms(i) = first_ppg_sample_elapsed_ms + i * 10`
+
+The IMU time comes directly from its `elapsed_ms` field. Both therefore refer to the same ESP32 stream-start clock for coarse Phase-3 alignment. The browser stores the signed nearest-sample time residual and only attaches motion context when an IMU feature is within 120 ms.
+
+This is a coarse software timestamp association. The first PPG timestamp is taken when the FIFO sample is read, and sample times after that are reconstructed at the nominal 100 Hz. It is **not** a precision common sampling clock and must not be used to claim PTT accuracy.
+
+If both sync notification and read-back fail, the browser preserves raw data with an explicit `sync_missing_fallback_zero` status. Such a session is marked unaligned; no exact PPG/IMU association is claimed.
+
+## I²C bus
+
+Both sensors share the XIAO ESP32-C3 I²C bus:
 
 - SDA: D4 / GPIO6
 - SCL: D5 / GPIO7
-- MAX30102: I2C address `0x57`
-- MPU6050: I2C address `0x68` (AD0 low/default)
+- MAX30102: `0x57`
+- MPU6050: `0x68` (AD0 LOW/default)
 - Power: 3V3 and common GND
-
-The addresses are different, so the sensors can coexist on the same bus. No I2C multiplexer is required for this pair.
 
 ## Compatibility
 
-The browser treats the IMU characteristic as optional. An older M2.5.x firmware with only the PPG and Control characteristics can still connect and stream PPG, but it will show IMU unavailable. M3 firmware exposes the IMU characteristic.
+The PPG v1 and IMU v1 packet formats are unchanged. M3.0.1 firmware without the PPG-sync characteristic remains PPG/IMU compatible, but the browser must record `legacy_zero_offset_assumed` and cannot guarantee PPG/IMU time alignment. M3.0.2 firmware adds the PPG-sync characteristic and read-back path.
