@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { decodePpgPacket } from '../docs/js/ble.js';
-import { PpgProcessor } from '../docs/js/processor.js';
+import { PpgProcessor, analyzePpgWindow, bandpassPpg } from '../docs/js/processor.js';
 
 function putU18(bytes, offset, value) {
   bytes[offset] = value & 0xff;
@@ -8,6 +8,7 @@ function putU18(bytes, offset, value) {
   bytes[offset + 2] = (value >> 16) & 0x03;
 }
 
+// BLE packet decoder regression.
 const bytes = new Uint8Array(20);
 bytes[0] = 0x50;
 bytes[1] = 0x01;
@@ -25,15 +26,80 @@ assert.deepEqual(decoded.samples, [
   { sampleIndex: 1235, red: 100456, ir: 200567 }
 ]);
 
+// The HR-specific and morphology-specific filter branches must both run.
+const probe = Array.from({ length: 1200 }, (_, i) => 100000 + 120 * Math.sin(2 * Math.PI * 1.2 * i / 100));
+const hrFiltered = bandpassPpg(probe, 'hr');
+const morphologyFiltered = bandpassPpg(probe, 'morphology');
+assert.equal(hrFiltered.length, probe.length);
+assert.equal(morphologyFiltered.length, probe.length);
+assert.ok(hrFiltered.every(Number.isFinite));
+assert.ok(morphologyFiltered.every(Number.isFinite));
+
+// Synthetic 72 BPM waveform with a modest second harmonic and baseline drift.
 const processor = new PpgProcessor(100);
 let lastMetric = null;
-for (let i = 0; i < 1500; i++) {
-  const pulse = Math.sin(2 * Math.PI * 1.2 * i / 100)
-    + 0.18 * Math.sin(2 * Math.PI * 2.4 * i / 100);
-  const result = processor.push(100000 + 120 * pulse, 110000 + 180 * pulse);
+for (let i = 0; i < 3000; i++) {
+  const t = i / 100;
+  const pulse = Math.sin(2 * Math.PI * 1.2 * t)
+    + 0.18 * Math.sin(2 * Math.PI * 2.4 * t);
+  const drift = 1200 * Math.sin(2 * Math.PI * 0.08 * t);
+  const result = processor.push(
+    100000 + drift + 120 * pulse,
+    110000 + drift + 180 * pulse,
+    i
+  );
   if (result.metric) lastMetric = result.metric;
 }
 assert.ok(lastMetric, 'processor should produce an estimate after warm-up');
-assert.ok(lastMetric.hr >= 65 && lastMetric.hr <= 80, `unexpected candidate HR ${lastMetric.hr}`);
-console.log('Protocol decoder test: PASS');
-console.log('Synthetic 72 BPM processor test: PASS', lastMetric);
+assert.ok(Math.abs(lastMetric.hr - 72) <= 3, `unexpected candidate HR ${lastMetric.hr}`);
+assert.equal(lastMetric.consensusStatus, 'full_consensus');
+assert.ok(lastMetric.qualityScore >= 0 && lastMetric.qualityScore <= 1);
+assert.ok(Number.isFinite(lastMetric.acDcProxyPercent));
+assert.ok(Number.isFinite(lastMetric.ratioOfRatios));
+assert.equal(lastMetric.spo2Percent, null, 'uncalibrated R must not be converted into SpO2');
+
+// Synthetic 75 BPM pulse with respiratory modulation at 0.25 Hz (15 breaths/min).
+const respiratoryProcessor = new PpgProcessor(100);
+let respiratoryMetric = null;
+for (let i = 0; i < 6000; i++) {
+  const t = i / 100;
+  const respiration = Math.sin(2 * Math.PI * 0.25 * t);
+  const phase = (t * 1.25) % 1;
+  const pulse = Math.exp(-0.5 * ((phase - 0.18) / 0.055) ** 2)
+    - 0.18 * Math.exp(-0.5 * ((phase - 0.48) / 0.08) ** 2);
+  const amplitude = 1 + 0.25 * respiration;
+  const ir = 110000 + 1500 * respiration + 220 * amplitude * pulse
+    + 8 * Math.sin(2 * Math.PI * 13 * t);
+  const red = 100000 + 900 * respiration + 120 * amplitude * pulse
+    + 8 * Math.sin(2 * Math.PI * 13 * t + 0.1);
+  const result = respiratoryProcessor.push(red, ir, i);
+  if (result.metric) respiratoryMetric = result.metric;
+}
+assert.ok(respiratoryMetric, 'long recording should produce metrics');
+assert.ok(Math.abs(respiratoryMetric.hr - 75) <= 2,
+  `unexpected synthetic HR ${respiratoryMetric.hr}`);
+assert.ok(Number.isFinite(respiratoryMetric.respiratoryRate),
+  `expected a respiratory research candidate; got ${respiratoryMetric.respiratoryStatus}`);
+assert.ok(Math.abs(respiratoryMetric.respiratoryRate - 15) <= 2,
+  `unexpected synthetic RR ${respiratoryMetric.respiratoryRate}`);
+assert.equal(respiratoryMetric.spo2Percent, null);
+
+// Noisy, non-finite or incompatible-rate inputs should fail safely.
+assert.throws(() => analyzePpgWindow([1, 2, 3], [1, 2, 3], 100), /At least 8 seconds/);
+assert.throws(() => new PpgProcessor(200), /supports 100 Hz only/);
+assert.throws(() => analyzePpgWindow(new Array(800).fill(NaN), new Array(800).fill(NaN), 100), /non-finite/);
+
+console.log('BLE packet decoder: PASS');
+console.log('HR and morphology filter branches: PASS');
+console.log('Synthetic 72 BPM + baseline drift: PASS', {
+  hr: lastMetric.hr,
+  quality: lastMetric.quality,
+  consensus: lastMetric.consensusStatus
+});
+console.log('Synthetic 15 breaths/min respiratory modulation: PASS', {
+  hr: respiratoryMetric.hr,
+  rr: respiratoryMetric.respiratoryRate,
+  status: respiratoryMetric.respiratoryStatus
+});
+console.log('Calibration guard (no SpO2 percentage): PASS');
+console.log('Invalid input and sample-rate guards: PASS');

@@ -85,12 +85,35 @@ function pushDisplay(redFiltered, irFiltered) {
 
 function updateMetricUi(metric) {
   if (!metric) return;
-  setText('hrValue', metric.hr === null ? '--' : String(metric.hr));
+  setText('hrValue', Number.isFinite(metric.hr) ? String(Math.round(metric.hr)) : '--');
   setText('qualityValue', metric.quality || '--');
-  const confidence = metric.periodicity === null ? 'Not enough samples yet'
-    : `Autocorrelation: ${metric.periodicity.toFixed(2)} (experimental)`;
-  setText('qualityFoot', confidence);
-  setText('hrFoot', metric.hr === null ? 'No reliable candidate detected' : 'Experimental pulse-rate estimate');
+
+  const score = Number.isFinite(metric.qualityScore)
+    ? `Composite SQI ${metric.qualityScore.toFixed(2)} (experimental)`
+    : 'Not enough samples yet';
+  const consensus = metric.consensusStatus
+    ? metric.consensusStatus.replaceAll('_', ' ')
+    : 'warming up';
+  const eventAgreement = Number.isFinite(metric.eventAgreement)
+    ? ` · event agreement ${(100 * metric.eventAgreement).toFixed(0)}%`
+    : '';
+  setText('qualityFoot', score + eventAgreement);
+  setText('hrFoot', Number.isFinite(metric.hr)
+    ? `${consensus} · ${metric.selectedDetector || 'ensemble'}`
+    : `${consensus} · no reportable candidate`);
+
+  setText('piValue', Number.isFinite(metric.acDcProxyPercent)
+    ? metric.acDcProxyPercent.toFixed(3) : '--');
+  setText('ratioValue', Number.isFinite(metric.ratioOfRatios)
+    ? metric.ratioOfRatios.toFixed(3) : '--');
+  setText('ratioFoot', metric.ratioOfRatios === null || !Number.isFinite(metric.ratioOfRatios)
+    ? 'Insufficient valid RED/IR beats'
+    : 'Uncalibrated optical ratio · not SpO₂');
+  setText('respValue', Number.isFinite(metric.respiratoryRate)
+    ? metric.respiratoryRate.toFixed(1) : '--');
+  setText('respFoot', metric.respiratoryStatus
+    ? metric.respiratoryStatus.replaceAll('_', ' ')
+    : 'Requires at least 30 seconds of usable data');
 }
 
 function enqueueChunk(samples) {
@@ -155,8 +178,23 @@ function processPacket(packet) {
       const metric = {
         elapsedSeconds: sample.sampleIndex / SAMPLE_RATE,
         hr: processed.metric.hr,
-        periodicity: processed.metric.periodicity,
-        quality: processed.metric.quality
+        candidateHr: processed.metric.candidateHr,
+        quality: processed.metric.quality,
+        qualityScore: processed.metric.qualityScore,
+        consensusStatus: processed.metric.consensusStatus,
+        agreeingMethods: processed.metric.agreeingMethods,
+        detectorHr: processed.metric.detectorHr,
+        eventAgreement: processed.metric.eventAgreement,
+        selectedDetector: processed.metric.selectedDetector,
+        acDcProxyPercent: processed.metric.acDcProxyPercent,
+        ratioOfRatios: processed.metric.ratioOfRatios,
+        redAcDcProxyPercent: processed.metric.redAcDcProxyPercent,
+        irAcDcProxyPercent: processed.metric.irAcDcProxyPercent,
+        spo2Percent: null,
+        spo2Status: processed.metric.spo2Status,
+        respiratoryRate: processed.metric.respiratoryRate,
+        respiratoryStatus: processed.metric.respiratoryStatus,
+        respiratoryMethods: processed.metric.respiratoryMethods || {}
       };
       state.activeSession.metrics.push(metric);
       updateMetricUi(processed.metric);
@@ -220,7 +258,7 @@ async function startRecording() {
     missingSamples: 0,
     metrics: [],
     firmware: 'PulseFrame BLE MVP v0.1',
-    processing: 'Browser autocorrelation estimate v0.1'
+    processing: 'PulseFrame JS ensemble M2.5.3 (100 Hz; 0.5–8 Hz morphology branch)'
   };
 
   state.activeSession = session;
@@ -235,7 +273,7 @@ async function startRecording() {
   state.lastExpectedIndex = null;
   state.missingSamples = 0;
   state.lastMetricPersistAt = 0;
-  updateMetricUi({ hr: null, periodicity: null, quality: 'WARMING UP' });
+  updateMetricUi({ hr: null, qualityScore: null, quality: 'WARMING UP', consensusStatus: 'warming_up', acDcProxyPercent: null, ratioOfRatios: null, respiratoryRate: null, respiratoryStatus: 'waiting_for_30s_of_data' });
   setText('sampleCountValue', '0');
   setText('missingCountValue', '0');
   setText('durationValue', '00:00');
@@ -347,6 +385,13 @@ function hrsMean(items) {
   return Math.round(items.reduce((sum, item) => sum + item.hr, 0) / items.length);
 }
 
+function medianValue(values) {
+  if (!values.length) return NaN;
+  const sorted = [...values].sort((a, b) => a - b);
+  const mid = Math.floor(sorted.length / 2);
+  return sorted.length % 2 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
+}
+
 async function openSessionDetail(sessionId) {
   const session = await getSession(sessionId);
   if (!session) return;
@@ -361,9 +406,15 @@ async function openSessionDetail(sessionId) {
 
   const validMetrics = (session.metrics || []).filter(m => Number.isFinite(m.hr) && m.quality !== 'POOR');
   const avg = hrsMean(validMetrics);
+  const piValues = (session.metrics || []).filter(m => m.quality !== 'POOR').map(m => m.acDcProxyPercent).filter(Number.isFinite);
+  const ratioValues = (session.metrics || []).filter(m => m.quality !== 'POOR').map(m => m.ratioOfRatios).filter(Number.isFinite);
+  const rrValues = (session.metrics || []).map(m => m.respiratoryRate).filter(Number.isFinite);
   const chips = [
     ['Samples', (session.sampleCount || samples.length).toLocaleString()],
     ['Average candidate HR', avg === null ? '--' : `${avg} BPM`],
+    ['Mean IR AC/DC proxy', piValues.length ? `${(piValues.reduce((a, b) => a + b, 0) / piValues.length).toFixed(3)}%` : '--'],
+    ['Median R ratio', ratioValues.length ? medianValue(ratioValues).toFixed(3) : '--'],
+    ['RR research windows', String(rrValues.length)],
     ['Missing', String(session.missingSamples || 0)]
   ];
   $('detailMetrics').innerHTML = '';
@@ -434,8 +485,12 @@ async function renderAnalytics() {
   const allMetrics = sessions.flatMap(session => session.metrics || []);
   const qualified = allMetrics.filter(metric => Number.isFinite(metric.hr) && metric.quality !== 'POOR');
   const average = hrsMean(qualified);
+  const piValues = allMetrics.filter(metric => metric.quality !== 'POOR' && Number.isFinite(metric.acDcProxyPercent)).map(metric => metric.acDcProxyPercent);
+  const rrValues = allMetrics.filter(metric => Number.isFinite(metric.respiratoryRate)).map(metric => metric.respiratoryRate);
   setText('analyticsSessions', String(sessions.length));
   setText('analyticsHr', average === null ? '--' : String(average));
+  setText('analyticsPi', piValues.length ? (piValues.reduce((a, b) => a + b, 0) / piValues.length).toFixed(3) : '--');
+  setText('analyticsResp', String(rrValues.length));
   setText('analyticsSamples', sessions.reduce((sum, session) => sum + (session.sampleCount || 0), 0).toLocaleString());
 
   const points = [];

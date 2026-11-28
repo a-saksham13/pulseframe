@@ -1,7 +1,10 @@
 {
   "name": "pulseframe-ble-mvp",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
-  "description": "BLE smart-eyewear PPG monitor prototype"
+  "description": "PulseFrame BLE smart-eyewear PPG monitor — M2.5.3 browser processing integration",
+  "scripts": {
+    "test": "node tests/protocol_processor_test.mjs"
+  }
 }

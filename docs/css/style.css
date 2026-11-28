@@ -105,3 +105,15 @@ select { border:1px solid var(--line); border-radius:9px; padding:9px 28px 9px 1
   .session-stats strong { font-size:12px; }
   .button-row .button { flex:1; }
 }
+
+/* M2.5.3 multi-parameter research indicators */
+.secondary-metric-grid { grid-template-columns:repeat(3,1fr); }
+.secondary-metric-grid .metric-card { padding:14px; }
+.secondary-metric-grid .metric-value { font-size:26px; }
+.secondary-metric-grid .metric-foot { min-height:28px; }
+@media (max-width:560px) {
+  .secondary-metric-grid { grid-template-columns:repeat(2,1fr); }
+  .secondary-metric-grid .metric-card { padding:12px; }
+  .secondary-metric-grid .metric-value { font-size:23px; }
+  .secondary-metric-grid .metric-label { font-size:8px; letter-spacing:.7px; }
+}
