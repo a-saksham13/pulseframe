@@ -6,6 +6,16 @@ The prototype uses a MAX30102 optical sensor and an MPU6050 inertial sensor conn
 
 > **Research prototype, not a medical device.** Pulse rate, breathing-rate and movement outputs are experimental estimates. They are not validated for diagnosis, treatment, emergency decisions, or medication changes. PulseFrame does not currently report a calibrated SpO₂ value or blood pressure.
 
+<p align="center">
+  <img src="docs/assets/glasses-assembled.jpg.jpeg" alt="Circuit on glasses photo" width="70%">
+</p>
+
+<p align="center">
+  <img src="docs/assets/app-overview-tab.jpeg" alt="App overview tab screenshot" width="32%" />
+  &nbsp;
+  <img src="docs/assets/app-history-tab.jpeg" alt="App history tab screenshot" width="32%" />
+</p>
+
 ## At a glance
 
 - **Optical sensing:** MAX30102 red and infrared PPG, nominal 100 Hz.
