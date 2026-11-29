@@ -40,12 +40,12 @@ While a recording is active and BLE is disconnected, the firmware continues acqu
 The transfer uses archive protocol v1:
 
 1. The browser requests the next oldest committed record.
-2. The device transmits a three-frame header, indexed 16-byte payload fragments, and an END frame containing payload length and CRC32.
+2. The device transmits a three-frame header, indexed 16-byte payload fragments, and an END frame containing payload length and CRC32. Each notification is checked against NimBLE's send result; if the stack cannot queue a frame, the firmware retains the frame index and retries it rather than silently advancing. ACK/EMPTY/error responses are also retried while the connection remains active.
 3. The browser validates the frame structure and checksum, prepares the local session update and data chunk, and commits both in one IndexedDB read/write transaction.
 4. Only after the transaction completes does the browser send the record-ID acknowledgement. The device then invalidates the acknowledged slot.
 5. The device replies with a record-ID ACK confirmation. The browser requests the next record only after a matching success confirmation. A record currently being transmitted is pinned against compaction until ACK processing or disconnect. If the BLE link is lost before acknowledgement, the record remains on the device and is sent again on a later reconnect. A unique device-block key makes a repeated phone commit idempotent.
 
-The browser drains already committed records before asking the firmware to flush the current partial RAM block. Once the durable backlog is drained, the firmware flushes that partial block once and resumes the live BLE stream; the browser queues live packets during archive transfer and processes them afterward.
+The browser drains already committed records before asking the firmware to flush the current partial RAM block. Live PPG/IMU streaming remains paused until the device has drained the archive backlog, so the app may show synchronisation without live readings during a long recovery transfer. Once the durable backlog is drained, the firmware flushes that partial block once and resumes the live BLE stream; the browser queues live packets during archive transfer and processes them afterward.
 
 ### Failure and interruption behaviour
 

@@ -18,7 +18,7 @@ export function buildBackupPayload(entries, exportedAt = new Date().toISOString(
   return {
     format: BACKUP_FORMAT,
     schemaVersion: BACKUP_SCHEMA_VERSION,
-    appVersion: '4.2.0',
+    appVersion: '4.2.1',
     exportedAt,
     dataScope: 'local_sessions_raw_and_compacted_archive',
     sessions: entries

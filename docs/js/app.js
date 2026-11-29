@@ -21,7 +21,7 @@ const PERSIST_CHUNK_SIZE = 250;
 const IMU_FUTURE_WAIT_MS = 22;
 const IMU_ASSOCIATION_TIMEOUT_MS = 250;
 const MAX_PPG_IMU_ASSOCIATION_MS = 65;
-const APP_VERSION = '4.2.0';
+const APP_VERSION = '4.2.1';
 const RAW_RETENTION_KEY = 'pulseframe.rawRetentionDays';
 
 const $ = id => document.getElementById(id);
@@ -1092,7 +1092,7 @@ async function startRecording() {
     spo2InvalidSamples: 0,
     signalEvents: [],
     metrics: [],
-    firmware: 'PulseFrame ESP32-C3 BLE firmware v4.2.0 (PPG/IMU + shared clock + tiered offline archive v1)',
+    firmware: 'PulseFrame ESP32-C3 BLE firmware v4.2.1 (PPG/IMU + shared clock + tiered offline archive v1)',
     processing: 'PulseFrame PPG pipeline with optical quality gating, exploratory respiratory estimation, session-adaptive motion calibration and coarse shared-clock PPG/IMU association',
     appVersion: APP_VERSION
   };
@@ -1155,7 +1155,7 @@ async function startRecording() {
         session.deviceSessionId = Number(deviceStatus.deviceSessionId);
         session.startedAt = Number(deviceStatus.sessionStartedAt) || session.startedAt;
         session.lastPpgSampleIndex = Number(deviceStatus.ppgSampleIndex) || 0;
-        session.deviceCaptureVersion = 'PulseFrame firmware v4.2.0; tiered offline archive v1';
+        session.deviceCaptureVersion = 'PulseFrame firmware v4.2.1; tiered offline archive v1';
         state.sessionStartWallTime = session.startedAt;
         await updateSession(session);
       }

@@ -217,11 +217,17 @@ export class PulseFrameBle {
           this.failArchiveSync(new Error('Offline archive receiver is not configured; device data has not been acknowledged.'));
           return;
         }
+        const nextNumber = this.archiveRecordCount + 1;
+        this.onStatus?.(`Received offline block ${nextNumber}; saving it on your phone…`);
         Promise.resolve(this.onArchiveRecord(record))
-          .then(() => this.writeArchiveAck(record.recordId))
+          .then(() => {
+            this.onStatus?.(`Offline block ${nextNumber} saved; confirming it with your glasses…`);
+            return this.writeArchiveAck(record.recordId);
+          })
           .then(() => {
             this.archiveRecordCount++;
             this.archiveRetryCount = 0;
+            this.onStatus?.(`Recovered ${this.archiveRecordCount} offline block(s); continuing synchronisation…`);
             return this.requestNextArchiveRecord();
           })
           .catch(error => this.failArchiveSync(error));

@@ -4,7 +4,7 @@
 
 **Phase 3 is complete for the scope of a student embedded-systems prototype**, with the limitations below documented. The system acquires PPG and IMU concurrently, streams both over BLE, stores both streams, aligns their timestamps at high coverage, establishes a stationary baseline when the initial segment is calm, and distinguishes walking-like activity from lower-intensity movement in four short nose-mounted sessions.
 
-This document reports the historical M3.0.4 browser-side motion-baseline evaluation on recordings captured with the earlier M3.0.3 firmware. It is an experimental replay report, not an evaluation of the v4.2.0 offline archive firmware. The v4.2.0 archive protocol has separate automated tests, but physical disconnect/reconnect and power-loss validation remain outstanding.
+This document reports the historical M3.0.4 browser-side motion-baseline evaluation on recordings captured with the earlier M3.0.3 firmware. It is an experimental replay report, not an evaluation of the v4.2.1 offline archive firmware. The v4.2.1 archive protocol has separate automated tests, but physical disconnect/reconnect and power-loss validation remain outstanding.
 
 ## Dataset inspected
 

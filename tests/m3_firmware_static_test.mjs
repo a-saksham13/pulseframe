@@ -13,7 +13,7 @@ const archiveJs = await readFile(new URL('../docs/js/offline-archive.js', import
 const partitions = await readFile(new URL('../firmware/PulseFrame_ESP32C3/partitions.csv', import.meta.url), 'utf8');
 
 // Shared I2C bus and expected sensor addresses.
-assert.match(firmware, /PulseFrame v4\.2\.0 starting\.\.\./);
+assert.match(firmware, /PulseFrame v4\.2\.1 starting\.\.\./);
 assert.match(firmware, /Wire\.begin\(PIN_SDA, PIN_SCL\)/);
 assert.match(firmware, /static constexpr int PIN_SDA = D4/);
 assert.match(firmware, /static constexpr int PIN_SCL = D5/);
@@ -48,6 +48,7 @@ assert.match(archive, /MEDIUM_SLOTS = 180/);
 assert.match(archive, /MINUTE_SLOTS = 2500/);
 assert.match(archive, /HOUR_SLOTS = 1500/);
 assert.match(archive, /DAY_SLOTS = 5000/);
+assert.match(archive, /uint32_t overflowCount\(\) \{ return _prefs\.getUInt\("overflow", 0\); \}/);
 assert.match(archive, /writeU32\(&summaryPayload\[52\], originalPpgCount\)/);
 assert.match(archive, /header\.flags = imuCount/);
 assert.match(archive, /medium\.flags = rawHeader\.flags/);
@@ -65,6 +66,13 @@ assert.match(firmware, /offlineArchive\.pinRecord\(info\.header\.recordId\)/);
 assert.match(firmware, /offlineArchive\.unpinRecord\(archivePinnedRecordId\)/);
 assert.match(firmware, /offlineCapturePayload/);
 assert.match(archive, /_hourRetireScratch/);
+assert.match(firmware, /const bool queued = archiveDataCharacteristic->notify\(data, length\)/);
+assert.match(firmware, /if \(!sendArchiveFrame\(frame, sizeof\(frame\)\)\) return; \/\/ retry same payload frame/);
+assert.match(firmware, /if \(!sendArchiveFrame\(endFrame, sizeof\(endFrame\)\)\) return; \/\/ don't release record until END is queued/);
+assert.match(firmware, /queueArchiveResponse\(ackFrame, sizeof\(ackFrame\)\)/);
+assert.match(firmware, /Archive ACK processed: record=/);
+assert.match(firmware, /Archive backlog drained; live PPG\/IMU stream resumed/);
+assert.match(firmware, /servicePendingArchiveResponse\(\)/);
 assert.match(firmware, /ackFrame\[6\] = acknowledged \? 1 : 0/);
 assert.match(archive, /skipPinned && _pinnedRecordId/);
 
@@ -74,6 +82,8 @@ assert.match(ble, /startNotifications\(\)[\s\S]*?ppgSyncAvailable = true/);
 assert.match(ble, /ppgSyncCharacteristic\.readValue\(\)/);
 assert.match(ble, /writeArchiveAck\(record\.recordId\)[\s\S]*?requestNextArchiveRecord\(\)/);
 assert.match(ble, /resolveArchiveAck\(decoded\)/);
+assert.match(ble, /Received offline block .*saving it on your phone/);
+assert.match(ble, /confirming it with your glasses/);
 assert.match(archiveJs, /Archive ACK confirmation/);
 assert.match(ble, /refreshArchiveSyncTimeout\(\)[\s\S]*?60000/);
 assert.match(ble, /decodePpgSyncPacket/);
@@ -103,4 +113,4 @@ assert.match(firmware, /archiveCapture = false;[\s\S]*?streaming = true;/);
 assert.doesNotMatch(firmware, /beginStreaming\(\);\s*beginStreaming\(\);/);
 assert.match(firmware, /static void endStreaming\(\)[\s\S]*?drainPpgFifo\(true\);[\s\S]*?sendPpgPacket\(\);[\s\S]*?streaming = false/);
 
-console.log('PulseFrame v4.2.0 firmware/BLE/app static contract checks: PASS');
+console.log('PulseFrame v4.2.1 firmware/BLE/app static contract checks: PASS');

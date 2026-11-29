@@ -83,7 +83,9 @@ Open `http://localhost:8000` on a supported development browser. This local serv
 
 ## Firmware and BLE protocol
 
-The included firmware and browser application are **v4.2.0**. The browser motion-processing baseline is based on the M3.0.4 evaluation. Firmware v4.2.0 retains the original PPG v1, IMU v1 and stream-sync v1 packet layouts and adds offline archive protocol v1 on three new GATT characteristics.
+The included firmware and browser application are **v4.2.1**. The browser motion-processing baseline is based on the M3.0.4 evaluation. Firmware v4.2.1 retains the original PPG v1, IMU v1 and stream-sync v1 packet layouts and adds offline archive protocol v1 on three new GATT characteristics.
+
+Version 4.2.1 adds notification backpressure handling to the archive sender: the firmware advances a transfer frame only after NimBLE accepts the notification, and retries temporary queue failures. Archive ACK/EMPTY/error responses are likewise retried while connected. During recovery, live readings remain paused until the device has drained its saved backlog; the web UI now reports per-block save and acknowledgement progress.
 
 The BLE contract is described in [BLE protocol v1](docs/protocol/ble-protocol-v1.md). It defines:
 

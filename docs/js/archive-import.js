@@ -254,6 +254,6 @@ export function createRecoveredSession(record, active = false, imuAvailable = tr
     archiveOriginalSampleCount: 0,
     archiveImuSampleCount: 0,
     signalEvents: [],
-    appVersion: '4.2.0'
+    appVersion: '4.2.1'
   };
 }

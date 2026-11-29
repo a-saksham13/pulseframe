@@ -23,7 +23,7 @@ Use a shared 3.3 V supply and common ground. The expected device addresses are M
 
 | Parameter | Value |
 |---|---|
-| Firmware version | 4.2.0 |
+| Firmware version | 4.2.1 |
 | PPG sensor | MAX30102, RED + IR |
 | PPG sample rate | 100 Hz nominal |
 | IMU | MPU6050 |

@@ -23,11 +23,11 @@ concurrency:
 
 jobs:
   deploy:
-    runs-on: ubuntu-latest
-
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
+
+    runs-on: ubuntu-latest
 
     steps:
       # Checkout main branch
@@ -44,27 +44,31 @@ jobs:
           ref: experimental-development
           path: experimental-version
 
-      # Combine both websites
+      # Combine both website versions
       - name: Prepare website
         run: |
           mkdir -p _site/archive
 
+          # Main website
           rsync -a main-version/docs/ _site/
+
+          # Experimental website
           rsync -a experimental-version/docs/ _site/archive/
 
+          # Disable Jekyll processing
           touch _site/.nojekyll
 
       # Configure GitHub Pages
       - name: Configure Pages
         uses: actions/configure-pages@v5
 
-      # Upload website
+      # Upload combined website
       - name: Upload website artifact
         uses: actions/upload-pages-artifact@v4
         with:
           path: _site
 
-      # Deploy both versions
+      # Deploy both websites
       - name: Deploy to GitHub Pages
         id: deployment
         uses: actions/deploy-pages@v4

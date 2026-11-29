@@ -1,5 +1,16 @@
 # Changelog
 
+## 4.2.1 — 2026-11-29
+- Fixed archive notification backpressure handling. The firmware now checks the return value from NimBLE `notify()` and retries the same BEGIN/DATA/END frame when the stack cannot queue it, instead of advancing and leaving a hole in the browser's record assembly.
+- Queues and retries ACK, EMPTY and archive-error response notifications when the BLE stack is temporarily unable to accept them; stale pending control responses are discarded on disconnect so they cannot leak into a later GATT session.
+- Added bounded Serial Monitor diagnostics for archive transfer start/completion and notification backpressure, and version-bumped the app/service-worker cache so GitHub Pages clients receive the fix.
+- Added static regression checks for retry-before-advance and queued control responses. This improves transport reliability but does not change the current policy of resuming live PPG/IMU only after the archive backlog is drained.
+
+## 4.2.0 build compatibility fix — 2026-11-29
+- Removed the `const` qualifier from `OfflineArchive::overflowCount()`. Arduino-ESP32 3.3.12 declares `Preferences::getUInt()` as a non-const member, so the previous accessor signature failed compilation. This is a source-compatibility fix only; it does not change archive data, BLE protocol, or runtime behaviour.
+- Added a static regression check for the accessor signature.
+
+
 ## 4.2.0 — 2026-11-29
 
 ### Archive correctness and storage lifecycle

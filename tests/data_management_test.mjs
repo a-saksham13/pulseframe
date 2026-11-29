@@ -22,7 +22,7 @@ assert.equal(backup.format, BACKUP_FORMAT);
 assert.equal(backup.schemaVersion, BACKUP_SCHEMA_VERSION);
 assert.equal(validateBackupPayload(backup).length, 1);
 assert.equal(validateBackupPayload({ ...backup, schemaVersion: 2 }).length, 1, 'v4.0 backups remain restorable');
-assert.equal(backup.appVersion, '4.2.0');
+assert.equal(backup.appVersion, '4.2.1');
 
 const legacy = { exportedAt: '2026-01-01T00:00:00.000Z', sessions: fixture };
 assert.equal(validateBackupPayload(legacy).length, 1, 'legacy unversioned exports remain restorable');

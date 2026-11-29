@@ -1,6 +1,6 @@
 # PulseFrame BLE protocol — stream v1 and offline archive v1
 
-The live PPG, IMU and PPG stream-sync formats retain their version-1 layouts. Firmware v4.2.0 adds an offline archive control/data/status characteristic group. Archive records are transferred in small notifications, checksummed by CRC32, and retained by the device until the phone acknowledges a successful IndexedDB commit.
+The live PPG, IMU and PPG stream-sync formats retain their version-1 layouts. Firmware v4.2.1 adds an offline archive control/data/status characteristic group. Archive records are transferred in small notifications, checksummed by CRC32, and retained by the device until the phone acknowledges a successful IndexedDB commit.
 
 ## GATT service
 
@@ -92,6 +92,8 @@ All archive notifications are at most 20 bytes. Multi-byte fields are little-end
 
 After processing an ACK, the device sends an ACK confirmation frame (kind `0x06`) containing the record ID and a success byte. The browser does not request the next record until this confirmation matches the pending record ID. The device pins the record being transmitted so concurrent compaction cannot replace its slot; the pin is released after ACK processing or disconnect. A separate capture payload buffer prevents new sensor blocks from modifying the in-flight BLE payload. The browser's unique key is `deviceSessionId:recordId` and prevents duplicate local chunks after a lost ACK confirmation.
 
+The firmware checks the boolean result of each NimBLE notification call. A frame index advances only when the stack accepts that frame; rejected notifications are retried in place. ACK, EMPTY and archive-error response frames are held in a one-frame response queue and retried while the BLE connection remains active. The queue is cleared on disconnect, after which the browser requests the oldest unacknowledged record again.
+
 ### BEGIN frames
 
 A record begins with exactly three 20-byte frames:
@@ -159,6 +161,6 @@ Both sensors share the XIAO ESP32-C3 I²C bus: SDA D4/GPIO6, SCL D5/GPIO7, MAX30
 
 ## Compatibility and timing limits
 
-Older firmware that does not expose UUIDs `0007`–`0009` remains usable for live PPG/IMU streams but cannot recover samples captured while the phone is absent. M3.0.1 may lack the PPG-sync characteristic and cannot guarantee PPG/IMU alignment. M3.0.2 and later include the PPG-sync read-back path. The v4.2.0 archive protocol is additive and does not change the original PPG, IMU or sync packet layouts.
+Older firmware that does not expose UUIDs `0007`–`0009` remains usable for live PPG/IMU streams but cannot recover samples captured while the phone is absent. M3.0.1 may lack the PPG-sync characteristic and cannot guarantee PPG/IMU alignment. M3.0.2 and later include the PPG-sync read-back path. The v4.2.1 archive protocol is additive and does not change the original PPG, IMU or sync packet layouts.
 
 The elapsed-time field is `uint32` milliseconds and wraps after approximately 49.7 days of uninterrupted capture. It is intended for sessions much shorter than that. Archived medium waveforms can support exploratory pulse analysis only; summary tiers do not support beat-level metrics, calibrated SpO₂, respiration or PTT analysis.

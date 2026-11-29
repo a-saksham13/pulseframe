@@ -1,5 +1,5 @@
 /*
-  PulseFrame v4.2.0 — PPG + IMU acquisition with tiered offline archive
+  PulseFrame v4.2.1 — PPG + IMU acquisition with tiered offline archive
   Board: Seeed XIAO ESP32-C3
   Sensors:
     - MAX30102 (0x57) via SparkFun MAX3010x Sensor Library
@@ -162,8 +162,9 @@ static uint32_t ppgStreamOffsetMs = 0;
 static uint8_t offlinePayload[OfflineArchive::MAX_PAYLOAD_BYTES]; // In-flight BLE transmit buffer.
 static uint8_t offlineCapturePayload[OfflineArchive::MAX_PAYLOAD_BYTES]; // New samples being committed to flash.
 
-// The archive transmitter is a non-blocking state machine. One 20-byte BLE
-// notification is emitted per main-loop pass, so sensor acquisition continues.
+// The archive transmitter is a non-blocking state machine. It attempts one
+// 20-byte BLE frame at the configured pacing interval; sensor acquisition
+// continues, and rejected notifications are retried without advancing.
 static bool archiveTxActive = false;
 static uint32_t archivePinnedRecordId = 0;
 static OfflineArchive::RecordInfo archiveTxInfo{};
@@ -171,7 +172,14 @@ static uint16_t archiveTxDataFrame = 0;
 static uint16_t archiveTxDataFrameCount = 0;
 static uint32_t archiveTxCrc = 0;
 static uint32_t lastArchiveNotifyMs = 0;
+static uint32_t archiveNotifySuccessCount = 0;
+static uint32_t archiveNotifyFailureCount = 0;
+static uint32_t archiveLastBackpressureLogMs = 0;
+static uint8_t archivePendingResponse[20] = {0};
+static uint8_t archivePendingResponseLength = 0;
 static constexpr uint32_t ARCHIVE_NOTIFY_INTERVAL_MS = 8;
+static constexpr uint32_t ARCHIVE_RESPONSE_RETRY_INTERVAL_MS = 12;
+static uint32_t archiveLastResponseRetryMs = 0;
 
 static uint32_t elapsedSinceStreamStartMs() {
   const uint64_t now = static_cast<uint64_t>(esp_timer_get_time());
@@ -474,9 +482,44 @@ static void processControlCommand() {
   controlCharacteristic->setValue("0");
 }
 
-static void sendArchiveFrame(const uint8_t* data, size_t length) {
-  if (!archiveDataCharacteristic || !clientConnected) return;
-  archiveDataCharacteristic->notify(data, length);
+static bool sendArchiveFrame(const uint8_t* data, size_t length) {
+  if (!archiveDataCharacteristic || !clientConnected) return false;
+  // NimBLE notify() reports whether the stack accepted the notification.
+  // Advancing the archive frame when it returns false silently corrupts the
+  // browser's reassembled record. Keep the current frame and retry instead.
+  const bool queued = archiveDataCharacteristic->notify(data, length);
+  if (queued) {
+    archiveNotifySuccessCount++;
+    return true;
+  }
+
+  archiveNotifyFailureCount++;
+  const uint32_t nowMs = millis();
+  if (archiveNotifyFailureCount == 1 ||
+      static_cast<uint32_t>(nowMs - archiveLastBackpressureLogMs) >= 2000) {
+    archiveLastBackpressureLogMs = nowMs;
+    Serial.printf("Archive BLE backpressure: queued=%lu retries=%lu; frame retained for retry\n",
+      static_cast<unsigned long>(archiveNotifySuccessCount),
+      static_cast<unsigned long>(archiveNotifyFailureCount));
+  }
+  return false;
+}
+
+static void queueArchiveResponse(const uint8_t* data, uint8_t length) {
+  if (length == 0 || length > sizeof(archivePendingResponse)) return;
+  memcpy(archivePendingResponse, data, length);
+  archivePendingResponseLength = length;
+  archiveLastResponseRetryMs = 0;
+}
+
+static void servicePendingArchiveResponse() {
+  if (!archivePendingResponseLength || !clientConnected) return;
+  const uint32_t nowMs = millis();
+  if (static_cast<uint32_t>(nowMs - archiveLastResponseRetryMs) < ARCHIVE_RESPONSE_RETRY_INTERVAL_MS) return;
+  archiveLastResponseRetryMs = nowMs;
+  if (sendArchiveFrame(archivePendingResponse, archivePendingResponseLength)) {
+    archivePendingResponseLength = 0;
+  }
 }
 
 static void processArchiveControlCommand() {
@@ -494,7 +537,9 @@ static void processArchiveControlCommand() {
     uint8_t ackFrame[7] = {0xA7, 0x06};
     writeU32LE(&ackFrame[2], acknowledgedId);
     ackFrame[6] = acknowledged ? 1 : 0;
-    sendArchiveFrame(ackFrame, sizeof(ackFrame));
+    queueArchiveResponse(ackFrame, sizeof(ackFrame));
+    Serial.printf("Archive ACK processed: record=%lu result=%s\n",
+      static_cast<unsigned long>(acknowledgedId), acknowledged ? "deleted" : "not-found");
     archiveOverflowCount = offlineArchive.overflowCount();
     updateArchiveStatus();
   } else if (command == 0x01 && !archiveTxActive) {
@@ -512,7 +557,7 @@ static void processArchiveControlCommand() {
       if (!flushOfflineRawBlock()) {
         updateArchiveStatus();
         uint8_t errorFrame[3] = {0xA7, 0x05, 0x01}; // durable write failed
-        sendArchiveFrame(errorFrame, sizeof(errorFrame));
+        queueArchiveResponse(errorFrame, sizeof(errorFrame));
         archiveControlCharacteristic->setValue("0");
         return;
       }
@@ -531,6 +576,12 @@ static void processArchiveControlCommand() {
       archiveTxDataFrameCount = (info.header.payloadLength + 15) / 16;
       archiveTxCrc = info.header.payloadCrc32;
       archiveTxActive = true;
+      archiveNotifySuccessCount = 0;
+      archiveNotifyFailureCount = 0;
+      Serial.printf("Archive record transfer started: id=%lu tier=%u bytes=%u\n",
+        static_cast<unsigned long>(info.header.recordId),
+        static_cast<unsigned>(info.header.tier),
+        static_cast<unsigned>(info.header.payloadLength));
     } else {
       // No durable or in-RAM backlog remains. Resume the live stream and send
       // the original shared-clock offset again so a reconnected browser can
@@ -543,7 +594,8 @@ static void processArchiveControlCommand() {
         sendPpgStreamSync(ppgStreamOffsetMs, true);
       }
       uint8_t empty[2] = {0xA7, 0x04};
-      sendArchiveFrame(empty, sizeof(empty));
+      queueArchiveResponse(empty, sizeof(empty));
+      Serial.println("Archive backlog drained; live PPG/IMU stream resumed.");
       updateArchiveStatus();
     }
   }
@@ -557,8 +609,8 @@ static void serviceArchiveTransfer() {
   lastArchiveNotifyMs = nowMs;
   const OfflineArchive::RecordHeader& h = archiveTxInfo.header;
   uint8_t frame[20] = {0};
-  frame[0] = 0xA7;
   if (archiveTxDataFrame < 3) {
+    frame[0] = 0xA7;
     frame[1] = 0x01;
     frame[2] = static_cast<uint8_t>(archiveTxDataFrame);
     frame[3] = 3;
@@ -584,20 +636,21 @@ static void serviceArchiveTransfer() {
       frame[14] = static_cast<uint8_t>(h.flags & 0xFF);
       frame[15] = h.tier == OfflineArchive::TIER_RAW ? 100 : (h.tier == OfflineArchive::TIER_MEDIUM ? 25 : 0);
     }
-    sendArchiveFrame(frame, sizeof(frame));
+    if (!sendArchiveFrame(frame, sizeof(frame))) return; // retry same header part
     archiveTxDataFrame++;
     return;
   }
 
   const uint16_t payloadFrame = archiveTxDataFrame - 3;
   if (payloadFrame < archiveTxDataFrameCount) {
+    frame[0] = 0xA7;
     frame[1] = 0x02;
     frame[2] = static_cast<uint8_t>(payloadFrame & 0xFF);
     frame[3] = static_cast<uint8_t>(payloadFrame >> 8);
     const size_t offset = static_cast<size_t>(payloadFrame) * 16;
     const size_t take = min(static_cast<size_t>(16), static_cast<size_t>(h.payloadLength) - offset);
     memcpy(&frame[4], &offlinePayload[offset], take);
-    sendArchiveFrame(frame, sizeof(frame));
+    if (!sendArchiveFrame(frame, sizeof(frame))) return; // retry same payload frame
     archiveTxDataFrame++;
     return;
   }
@@ -606,16 +659,23 @@ static void serviceArchiveTransfer() {
   endFrame[2] = static_cast<uint8_t>(h.payloadLength & 0xFF);
   endFrame[3] = static_cast<uint8_t>(h.payloadLength >> 8);
   writeU32LE(&endFrame[4], archiveTxCrc);
-  sendArchiveFrame(endFrame, sizeof(endFrame));
+  if (!sendArchiveFrame(endFrame, sizeof(endFrame))) return; // don't release record until END is queued
   archiveTxActive = false;
+  Serial.printf("Archive record queued: id=%lu tier=%u bytes=%u frames=%u (notify retries=%lu)\n",
+    static_cast<unsigned long>(h.recordId),
+    static_cast<unsigned>(h.tier),
+    static_cast<unsigned>(h.payloadLength),
+    static_cast<unsigned>(archiveTxDataFrameCount + 4),
+    static_cast<unsigned long>(archiveNotifyFailureCount));
 }
+
 
 // -------------------- Setup --------------------
 void setup() {
   Serial.begin(115200);
   delay(500);
   Serial.println();
-  Serial.println("PulseFrame v4.2.0 starting...");
+  Serial.println("PulseFrame v4.2.1 starting...");
 
   devicePreferences.begin("pfdevice", false);
   const bool wasCapturing = devicePreferences.getBool("active", false);
@@ -731,10 +791,15 @@ void loop() {
   processControlCommand();
   processArchiveControlCommand();
 
-  if (!clientConnected && archivePinnedRecordId != 0) {
-    offlineArchive.unpinRecord(archivePinnedRecordId);
-    archivePinnedRecordId = 0;
-    archiveTxActive = false;
+  if (!clientConnected) {
+    // Never carry an old control response into a new GATT connection. The
+    // browser will re-request unacknowledged records after reconnecting.
+    archivePendingResponseLength = 0;
+    if (archivePinnedRecordId != 0) {
+      offlineArchive.unpinRecord(archivePinnedRecordId);
+      archivePinnedRecordId = 0;
+      archiveTxActive = false;
+    }
   }
 
   if (recordingActive && !clientConnected) {
@@ -746,6 +811,7 @@ void loop() {
   // into the current RAM block and committed to LittleFS every ~10 seconds.
   drainPpgFifo(recordingActive);
   serviceImuSchedule();
+  servicePendingArchiveResponse();
   serviceArchiveTransfer();
   delay(1);
 }
