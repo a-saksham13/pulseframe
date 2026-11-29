@@ -1,6 +1,6 @@
-# PulseFrame BLE protocol — M3.0.3
+# PulseFrame BLE protocol — stream v1 and offline archive v1
 
-M3.0.3 retains the PPG v1, IMU v1, START/STOP control payloads and PPG stream-sync characteristic introduced in M3.0.2. It does not change BLE UUIDs or packet layouts. The browser now defers PPG-to-IMU association until a future IMU timestamp has arrived, then chooses the nearest timestamp within a 65 ms tolerance.
+The live PPG, IMU and PPG stream-sync formats retain their version-1 layouts. Firmware v4.2.0 adds an offline archive control/data/status characteristic group. Archive records are transferred in small notifications, checksummed by CRC32, and retained by the device until the phone acknowledges a successful IndexedDB commit.
 
 ## GATT service
 
@@ -12,23 +12,24 @@ M3.0.3 retains the PPG v1, IMU v1, START/STOP control payloads and PPG stream-sy
 | IMU | `9f7a0004-8f2b-4d9a-a3c1-6f5e2a1b0001` | Read, Notify |
 | IMU status | `9f7a0005-8f2b-4d9a-a3c1-6f5e2a1b0001` | Read |
 | PPG stream sync | `9f7a0006-8f2b-4d9a-a3c1-6f5e2a1b0001` | Read, Notify |
+| Offline archive control | `9f7a0007-8f2b-4d9a-a3c1-6f5e2a1b0001` | Write |
+| Offline archive data | `9f7a0008-8f2b-4d9a-a3c1-6f5e2a1b0001` | Notify |
+| Offline archive status | `9f7a0009-8f2b-4d9a-a3c1-6f5e2a1b0001` | Read |
 
 Device local name: `PulseFrame`.
 
-The IMU status characteristic contains ASCII `IMU_READY` or `NO_IMU`.
+The IMU status characteristic contains ASCII `IMU_READY` or `NO_IMU`. The PPG stream-sync characteristic initially contains ASCII `PPG_SYNC_V1`; once the first actual PPG FIFO sample is read, firmware replaces it with the 8-byte sync packet and sends a notification.
 
-The PPG stream-sync characteristic initially contains ASCII `PPG_SYNC_V1`. At stream start, firmware resets it to this marker. When the first actual PPG FIFO sample is read, firmware replaces its value with the 8-byte sync packet below and sends a notification. The browser subscribes before START and also polls the readable characteristic briefly after START, so a missed notification can be recovered by read-back.
-
-## Control characteristic
+## Live control characteristic
 
 Write exactly one byte:
 
 - `0x01`: start PPG and IMU streaming; reset the PPG sample index and shared stream time origin.
-- `0x02`: stop both streams; firmware flushes a final partial PPG packet.
+- `0x02`: stop both streams and flush a final partial packet/block where possible.
 
 The browser subscribes to PPG, PPG-sync and IMU notifications before issuing `0x01`.
 
-## PPG notification — protocol v1 (unchanged)
+## PPG notification — protocol v1
 
 All multi-byte fields are little-endian.
 
@@ -44,9 +45,9 @@ All multi-byte fields are little-endian.
 | 14 | 3 | RED sample 1, if count = 2 |
 | 17 | 3 | IR sample 1, if count = 2 |
 
-Length is `8 + 6 * sample_count` bytes. Two PPG samples use 20 bytes, fitting the default ATT MTU 23 notification payload. Nominal PPG sampling is 100 Hz.
+Length is `8 + 6 * sample_count` bytes. Two PPG samples use 20 bytes. Nominal PPG sampling is 100 Hz.
 
-## IMU notification — protocol v1 (unchanged)
+## IMU notification — protocol v1
 
 Each notification is 20 bytes and contains one MPU6050 sample.
 
@@ -64,9 +65,9 @@ Each notification is 20 bytes and contains one MPU6050 sample.
 | 16 | 2 | Gyroscope Y, signed int16, 0.1 degree/second |
 | 18 | 2 | Gyroscope Z, signed int16, 0.1 degree/second |
 
-Nominal IMU acquisition/notification rate: 25 Hz (40 ms period). The MPU6050 is configured with a 10 Hz digital low-pass filter.
+Nominal IMU acquisition/notification rate: 25 Hz (40 ms period). The MPU6050 uses a 10 Hz digital low-pass filter.
 
-## PPG stream-sync notification — protocol v1 (introduced in M3.0.2)
+## PPG stream-sync notification — protocol v1
 
 Exactly 8 bytes; all multi-byte fields are little-endian.
 
@@ -76,28 +77,88 @@ Exactly 8 bytes; all multi-byte fields are little-endian.
 | 1 | 1 | Sync protocol version `0x01` |
 | 2 | 1 | Reserved; zero |
 | 3 | 1 | Reserved; zero |
-| 4 | 4 | Elapsed milliseconds from shared stream start to the first actual PPG sample (`uint32`) |
+| 4 | 4 | Elapsed milliseconds from stream start to first actual PPG sample (`uint32`) |
 
-The first PPG sample has sample index 0. The browser computes the nominal PPG time for sample `i` as:
+The browser reconstructs nominal PPG sample time at 10 ms intervals and associates IMU features using the same ESP32 elapsed-time clock. It waits for a future IMU timestamp and selects the nearest timestamp within ±65 ms. This is coarse software timestamp association, not precision synchronisation or PTT-grade timing.
 
-`ppg_elapsed_ms(i) = first_ppg_sample_elapsed_ms + i * 10`
+## Offline archive protocol v1
 
-The IMU time comes directly from its `elapsed_ms` field. Both therefore refer to the same ESP32 stream-start clock for coarse Phase-3 alignment. The browser waits until the latest received IMU timestamp is at least 22 ms beyond the PPG timestamp (or the association timeout/stream end), then searches timestamped history in both directions and only attaches motion context when the nearest IMU feature is within ±65 ms. It records signed residual, absolute age and association status.
+All archive notifications are at most 20 bytes. Multi-byte fields are little-endian. The archive data characteristic emits frames beginning with magic byte `0xA7`.
 
-This is a coarse software timestamp association. The first PPG timestamp is taken when the FIFO sample is read, and sample times after that are reconstructed at the nominal 100 Hz. It is **not** a precision common sampling clock and must not be used to claim PTT accuracy.
+### Control writes
 
-If both sync notification and read-back fail, the browser preserves raw data with an explicit `sync_missing_fallback_zero` status. Such a session is marked unaligned; no exact PPG/IMU association is claimed.
+- `0x01`: request the next oldest committed record. The device sends one record, then waits for acknowledgement before sending another.
+- `0x02` followed by a 4-byte `uint32` record ID: acknowledge the record after the browser has validated it and committed its chunk and session metadata in one IndexedDB transaction.
+
+After processing an ACK, the device sends an ACK confirmation frame (kind `0x06`) containing the record ID and a success byte. The browser does not request the next record until this confirmation matches the pending record ID. The device pins the record being transmitted so concurrent compaction cannot replace its slot; the pin is released after ACK processing or disconnect. A separate capture payload buffer prevents new sensor blocks from modifying the in-flight BLE payload. The browser's unique key is `deviceSessionId:recordId` and prevents duplicate local chunks after a lost ACK confirmation.
+
+### BEGIN frames
+
+A record begins with exactly three 20-byte frames:
+
+| Frame byte | Meaning |
+|---:|---|
+| 0 | Magic `0xA7` |
+| 1 | Kind `0x01` (BEGIN) |
+| 2 | Header part index: 0, 1 or 2 |
+| 3 | Header part count: 3 |
+| 4–19 | 16 bytes of header data |
+
+Part 0 data: record ID (`uint32`), device session ID (`uint32`), session start epoch milliseconds (`uint64`).
+
+Part 1 data: tier (`uint8`: 1 raw, 2 medium, 3 minute, 4 hourly, 5 daily); PPG count (`uint16`); IMU count (`uint16`); elapsed start (`uint32`); first original PPG sample index (`uint32`); original PPG sample count represented by the block (`uint16`). In raw/medium tiers, PPG and IMU counts are the waveform rows actually stored. In summary tiers, the two count fields are downsampled PPG count and original 25 Hz IMU coverage count respectively; the summary payload contains the full 32-bit counts and the 16-bit header fields are saturated when necessary. For summary tiers, the exact original PPG count is also stored in the payload.
+
+Part 2 data: PPG stream offset (`uint32`); payload length (`uint16`); payload CRC32 (`uint32`); record flags / original IMU count (`uint8`); nominal waveform sample rate (`uint8`: 100 raw, 25 medium, 0 summary). For raw and medium waveform tiers, the low byte carries the exact number of original 25 Hz IMU samples represented by the 10-second record (0–250). Medium records retain roughly every fifth IMU sample in their waveform payload, so this field preserves exact source coverage independently of the retained waveform count. Summary-tier records set this byte to zero.
+
+### DATA frames
+
+Each DATA frame is 20 bytes:
+
+| Byte offset | Size | Meaning |
+|---:|---:|---|
+| 0 | 1 | Magic `0xA7` |
+| 1 | 1 | Kind `0x02` (DATA) |
+| 2 | 2 | Payload fragment index (`uint16`) |
+| 4 | 16 | Payload bytes (final fragment may be partially filled) |
+
+Fragments are concatenated in ascending index order until the advertised payload length is reached.
+
+### END, EMPTY, ERROR and ACK frames
+
+- **END:** 8 bytes: `0xA7`, kind `0x03`, payload length (`uint16`), payload CRC32 (`uint32`). The browser checks both header/END agreement and CRC32 before parsing.
+- **EMPTY:** 2 bytes: `0xA7`, kind `0x04`. No committed record remains. If a recording is still active, firmware flushes the final partial RAM block before returning EMPTY, then resumes live streaming.
+- **ERROR:** 3 bytes: `0xA7`, kind `0x05`, error code (`uint8`). Code `1` reports that the latest offline block could not be committed to flash; it is not an EMPTY response.
+- **ACK:** 7 bytes: `0xA7`, kind `0x06`, acknowledged record ID (`uint32`), success (`uint8`, `1` for committed removal, `0` for failure).
+
+### Archive payload tiers
+
+- **Raw:** `ppgCount` pairs of 18-bit RED/IR values (6 bytes per pair), followed by `imuCount` 16-byte IMU rows (elapsed time plus six signed axes).
+- **Medium:** each PPG sample represents an average of up to four original samples, stored as two scaled `uint16` values (4 bytes); IMU samples are retained at roughly every fifth original sample (16 bytes each). `original PPG sample count` in the header preserves exact represented coverage for partial blocks.
+- **Minute/hourly/daily summaries:** 56-byte records with elapsed end, downsampled and original PPG counts, exact original 25 Hz IMU coverage count, RED/IR mean/std/min/max, acceleration dynamic RMS, gyroscope RMS, aggregation flags and exact original PPG count. The IMU RMS values are calculated from the roughly 5 Hz samples retained in the medium tier, then combined across summary intervals using represented sample counts as duration weights. These are signal/motion summaries, not waveform data or physiological estimates.
+
+## Archive status characteristic
+
+The readable status characteristic is 32 bytes:
+
+| Byte offset | Size | Meaning |
+|---:|---:|---|
+| 0 | 1 | Magic `0x53` (`S`) |
+| 1 | 1 | Version `0x01` |
+| 2 | 1 | Flags: bit 0 recording active, bit 1 offline archive capture active, bit 2 previous session interrupted, bit 3 IMU available, bit 4 archive write failure |
+| 3 | 1 | Reserved |
+| 4 | 4 | Device session ID |
+| 8 | 8 | Session start epoch milliseconds |
+| 16 | 4 | PPG stream offset milliseconds |
+| 20 | 4 | Current PPG sample index |
+| 24 | 4 | IMU sample count |
+| 28 | 4 | Archive overflow/corruption/overwrite counter |
 
 ## I²C bus
 
-Both sensors share the XIAO ESP32-C3 I²C bus:
+Both sensors share the XIAO ESP32-C3 I²C bus: SDA D4/GPIO6, SCL D5/GPIO7, MAX30102 `0x57`, MPU6050 `0x68` (AD0 LOW), 3V3 and common GND.
 
-- SDA: D4 / GPIO6
-- SCL: D5 / GPIO7
-- MAX30102: `0x57`
-- MPU6050: `0x68` (AD0 LOW/default)
-- Power: 3V3 and common GND
+## Compatibility and timing limits
 
-## Compatibility
+Older firmware that does not expose UUIDs `0007`–`0009` remains usable for live PPG/IMU streams but cannot recover samples captured while the phone is absent. M3.0.1 may lack the PPG-sync characteristic and cannot guarantee PPG/IMU alignment. M3.0.2 and later include the PPG-sync read-back path. The v4.2.0 archive protocol is additive and does not change the original PPG, IMU or sync packet layouts.
 
-The PPG v1 and IMU v1 packet formats are unchanged. M3.0.1 firmware without the PPG-sync characteristic remains PPG/IMU compatible, but the browser must record `legacy_zero_offset_assumed` and cannot guarantee PPG/IMU time alignment. M3.0.2 and later firmware add the PPG-sync characteristic and read-back path. M3.0.3 changes only browser-side association timing and firmware stream-stop FIFO draining; it does not change the BLE packet contract.
+The elapsed-time field is `uint32` milliseconds and wraps after approximately 49.7 days of uninterrupted capture. It is intended for sessions much shorter than that. Archived medium waveforms can support exploratory pulse analysis only; summary tiers do not support beat-level metrics, calibrated SpO₂, respiration or PTT analysis.

@@ -1,7 +1,8 @@
 import { PulseFrameBle } from './ble.js';
 import {
-  openDatabase, createSession, updateSession, addChunk,
+  openDatabase, createSession, updateSession, updateSessionAndDeleteChunks, addChunk,
   getAllSessions, getSession, getSessionChunks,
+  findSessionByDeviceSessionId, commitDeviceArchiveRecord,
   deleteSession, deleteSessionChunks, getStorageEstimate, requestPersistentStorage, replaceAllData
 } from './database.js';
 import { PpgProcessor } from './processor.js';
@@ -9,14 +10,18 @@ import { ContactMonitor, CONTACT_STATUS } from './contact-monitor.js';
 import { MotionProcessor, normalizeImuPayload, associateNearestMotionSample, hasFutureMotionBracket } from './motion.js';
 import { drawTrend } from './charts.js';
 import { inspectSampleIndex, summarizeSession } from './session-validation.js';
-import { buildBackupPayload, normalizeRetentionDays, validateBackupPayload, summarizeMovement, classifyRawStorageStatus } from './data-management.js';
+import {
+  buildBackupPayload, normalizeRetentionDays, validateBackupPayload,
+  summarizeMovement, classifyRawStorageStatus, rollupOldMetrics, addDailySignalSummary
+} from './data-management.js';
+import { buildArchiveImport, createRecoveredSession } from './archive-import.js';
 
 const SAMPLE_RATE = 100;
 const PERSIST_CHUNK_SIZE = 250;
 const IMU_FUTURE_WAIT_MS = 22;
 const IMU_ASSOCIATION_TIMEOUT_MS = 250;
 const MAX_PPG_IMU_ASSOCIATION_MS = 65;
-const APP_VERSION = '4.0.0';
+const APP_VERSION = '4.2.0';
 const RAW_RETENTION_KEY = 'pulseframe.rawRetentionDays';
 
 const $ = id => document.getElementById(id);
@@ -58,7 +63,13 @@ const state = {
   packetCount: 0,
   lastMetricPersistAt: 0,
   currentDetailId: null,
-  error: ''
+  error: '',
+  archiveSyncInProgress: false,
+  archiveDeviceStatus: null,
+  pendingLivePackets: [],
+  pendingLiveImuPackets: [],
+  archiveQueueOverflow: false,
+  lastArchiveSyncRecords: 0
 };
 
 let durationTimer = null;
@@ -81,7 +92,7 @@ function updateConnectionUi(connected, deviceName = 'PulseFrame') {
   $('connectButton').disabled = connected;
   $('disconnectButton').disabled = !connected;
   $('startButton').disabled = !connected || state.recording;
-  $('stopButton').disabled = !state.recording;
+  $('stopButton').disabled = !state.recording || !connected;
   if (!connected) {
     setText('streamStatus', 'Waiting for device');
     setText('imuAvailabilityFoot', 'Connect PulseFrame to check the MPU6050');
@@ -90,7 +101,7 @@ function updateConnectionUi(connected, deviceName = 'PulseFrame') {
 
 function updateRecordingUi() {
   $('startButton').disabled = !state.connected || state.recording;
-  $('stopButton').disabled = !state.recording;
+  $('stopButton').disabled = !state.recording || !state.connected;
   $('recordingBadge').textContent = state.recording ? 'MONITORING' : 'READY';
   $('recordingBadge').classList.toggle('recording', state.recording);
   const streamLabel = state.ble?.imuAvailable ? 'PulseFrame connected' : 'Movement sensing unavailable';
@@ -150,6 +161,11 @@ function updateMotionUi(metric, connected = state.connected) {
 }
 
 function processImuPacket(packet) {
+  if (state.archiveSyncInProgress) {
+    if (state.pendingLiveImuPackets.length < 4000) state.pendingLiveImuPackets.push(packet);
+    else state.archiveQueueOverflow = true;
+    return;
+  }
   if (!state.recording || !state.activeSession) return;
   // IMU protocol v1 sends one sample per 20-byte notification.
   // Normalize both a single decoded sample and a future batch envelope.
@@ -514,9 +530,11 @@ function enqueueChunk(samples, imuSamples = []) {
     sessionId: state.activeSession.id,
     chunkNo: state.nextChunkNo++,
     savedAt: Date.now(),
+    resolution: 'live_raw',
     samples,
     imuSamples
   };
+  state.activeSession.lastChunkNo = chunk.chunkNo;
   state.writeQueue = state.writeQueue.then(async () => {
     if (state.rawStorageWriteFailed) {
       state.rawChunksFailed++;
@@ -555,6 +573,11 @@ function persistSessionMetadata() {
 }
 
 function processPacket(packet) {
+  if (state.archiveSyncInProgress) {
+    if (state.pendingLivePackets.length < 4000) state.pendingLivePackets.push(packet);
+    else state.archiveQueueOverflow = true;
+    return;
+  }
   if (!state.recording || !state.activeSession) return;
   if (state.ble?.ppgSyncAvailable && !state.ppgSyncReceived) {
     // The new firmware sends the first-sample timestamp before the first PPG
@@ -699,6 +722,7 @@ function processPacket(packet) {
     }
 
     state.lastExpectedIndex = sample.sampleIndex + 1;
+    state.activeSession.lastPpgSampleIndex = state.lastExpectedIndex;
 
     if (state.pendingSamples.length >= PERSIST_CHUNK_SIZE) {
       flushSamples();
@@ -716,21 +740,166 @@ function processPacket(packet) {
   }
 }
 
+async function importDeviceArchiveRecord(record) {
+  const deviceSessionId = Number(record.deviceSessionId);
+  let session = state.activeSession?.deviceSessionId === deviceSessionId
+    ? { ...state.activeSession }
+    : await findSessionByDeviceSessionId(deviceSessionId);
+  if (!session) {
+    session = createRecoveredSession(
+      record,
+      state.archiveDeviceStatus?.recordingActive === true,
+      state.archiveDeviceStatus?.imuAvailable !== false
+    );
+    session.deviceSessionId = deviceSessionId;
+    session.id = await createSession(session);
+  }
+
+  const nextChunkNo = Math.max(0, Number(session.lastChunkNo) + 1 || 0);
+  const imported = buildArchiveImport(record, session, nextChunkNo);
+  const committed = await commitDeviceArchiveRecord(imported.session, imported.chunk);
+  if (!committed.sessionId) throw new Error('The recovered data was saved without a valid session reference. The device block was not acknowledged.');
+
+  if (!committed.duplicate && state.activeSession?.deviceSessionId === deviceSessionId) {
+    state.activeSession = { ...imported.session, id: committed.sessionId };
+    state.rawChunksSaved = Number(state.activeSession.rawChunksSaved) || state.rawChunksSaved;
+  }
+  return committed;
+}
+
+async function hydrateRecordingRuntime(session, deviceStatus) {
+  state.activeSession = session;
+  state.recording = true;
+  state.sessionStartWallTime = Number(session.startedAt) || Date.now();
+  state.ppgStreamOffsetMs = Number(deviceStatus?.ppgStreamOffsetMs ?? session.ppgStreamOffsetMs ?? 0);
+  state.ppgSyncReceived = Boolean(state.ble?.ppgSyncAvailable || session.ppgSyncReceived);
+  session.ppgStreamOffsetMs = state.ppgStreamOffsetMs;
+  session.ppgSyncReceived = state.ppgSyncReceived;
+  session.ppgImuAlignmentStatus = state.ppgSyncReceived
+    ? 'firmware_shared_stream_clock_v1'
+    : 'legacy_zero_offset_assumed';
+  session.status = 'recording';
+  session.endedAt = null;
+  session.archiveSyncStatus = 'syncing';
+
+  state.pendingPpgPacketsBeforeSync = [];
+  state.pendingSamples = [];
+  state.pendingImuSamples = [];
+  state.pendingPpgMotionAssociations = [];
+  state.pendingPpgMetricAssociations = [];
+  state.latestImuElapsedMs = null;
+  state.writeQueue = Promise.resolve();
+  state.rawChunksSaved = Number(session.rawChunksSaved) || 0;
+  state.rawChunksFailed = Number(session.rawChunksFailed) || 0;
+  state.rawStorageWriteFailed = session.rawDataStorageStatus === 'not_saved' || session.rawDataStorageStatus === 'partial';
+  state.processor.reset();
+  state.contactMonitor.reset();
+  state.motionProcessor.reset();
+  state.lastMotionMetric = null;
+  state.motionHistory = [];
+  state.imuLastElapsedMs = null;
+  state.imuMissingSamples = Number(session.imuMissingSamples) || 0;
+  state.imuDuplicateSamples = Number(session.imuDuplicateSamples) || 0;
+  state.imuInvalidSamples = Number(session.imuInvalidSamples) || 0;
+  state.lastContactStatus = CONTACT_STATUS.WARMING_UP;
+  state.contactEvents = [];
+  state.activeContactEvent = null;
+  state.lastExpectedIndex = Number.isFinite(Number(session.lastPpgSampleIndex))
+    ? Number(session.lastPpgSampleIndex)
+    : (Number.isFinite(Number(session.archiveMaxSampleIndex)) ? Number(session.archiveMaxSampleIndex) : null);
+  state.missingSamples = Number(session.missingSamples) || 0;
+  state.duplicateSamples = Number(session.duplicateSamples) || 0;
+  state.invalidSampleRecords = Number(session.invalidSampleRecords) || 0;
+  state.packetCount = Number(session.packetCount) || 0;
+  state.lastMetricPersistAt = 0;
+
+  if (Number.isFinite(Number(session.lastChunkNo))) {
+    state.nextChunkNo = Number(session.lastChunkNo) + 1;
+  } else {
+    const chunks = await getSessionChunks(session.id);
+    state.nextChunkNo = chunks.reduce((maximum, chunk) => Math.max(maximum, Number(chunk.chunkNo) || 0), -1) + 1;
+  }
+  await updateSession(session);
+  setText('durationValue', formatDuration(Math.floor((Date.now() - state.sessionStartWallTime) / 1000)));
+  updateMetricUi({ hr: null, quality: 'REACQUIRING', contactStatus: CONTACT_STATUS.WARMING_UP, respiratoryRate: null });
+  updateContactUi({ status: CONTACT_STATUS.WARMING_UP, reason: 'Re-establishing optical contact after reconnect' });
+  updateMotionUi(null, true);
+  updateRecordingUi();
+  if (durationTimer) window.clearInterval(durationTimer);
+  durationTimer = window.setInterval(() => {
+    if (!state.recording) return;
+    setText('durationValue', formatDuration(Math.floor((Date.now() - state.sessionStartWallTime) / 1000)));
+  }, 500);
+}
+
+async function drainQueuedLivePackets(deviceStatus) {
+  const ppgPackets = state.pendingLivePackets.splice(0);
+  const imuPackets = state.pendingLiveImuPackets.splice(0);
+  state.archiveSyncInProgress = false;
+  if (!state.recording || !state.activeSession) return;
+
+  const firstQueuedIndex = ppgPackets
+    .flatMap(packet => packet.samples || [])
+    .reduce((minimum, sample) => Number.isFinite(sample.sampleIndex)
+      ? Math.min(minimum, sample.sampleIndex) : minimum, Number.POSITIVE_INFINITY);
+  const sessionBaseline = Math.max(
+    Number(state.activeSession.lastPpgSampleIndex) || 0,
+    Number(state.activeSession.archiveMaxSampleIndex) || 0
+  );
+  if (Number.isFinite(firstQueuedIndex)) {
+    state.lastExpectedIndex = Math.min(sessionBaseline, firstQueuedIndex);
+  } else if (sessionBaseline > 0) {
+    state.lastExpectedIndex = sessionBaseline;
+  } else if (Number.isFinite(deviceStatus?.ppgSampleIndex)) {
+    state.lastExpectedIndex = deviceStatus.ppgSampleIndex;
+  }
+
+  for (const packet of imuPackets) processImuPacket(packet);
+  for (const packet of ppgPackets) processPacket(packet);
+  if (state.archiveQueueOverflow) {
+    setText('recordingNote', 'Some live packets arrived while the archive was syncing and could not be queued. Check the recording completeness summary.');
+    state.activeSession.signalEvents.push({
+      type: 'live_queue_overflow_during_archive_sync',
+      startTimeSeconds: state.ppgStreamOffsetMs / 1000,
+      endTimeSeconds: state.ppgStreamOffsetMs / 1000,
+      durationSeconds: 0,
+      reason: 'The browser could not queue every live packet while the offline archive was synchronising.'
+    });
+    state.archiveQueueOverflow = false;
+  }
+}
+
 async function connectDevice() {
   setError('');
+  await state.writeQueue.catch(() => {});
   await pruneExpiredRawData().catch(error => console.warn('Raw sample retention cleanup failed:', error));
 
   if (!PulseFrameBle.isSupported()) {
     throw new Error('Web Bluetooth is not available here. Open the deployed HTTPS site in Chrome on Android.');
   }
 
+  state.pendingLivePackets = [];
+  state.pendingLiveImuPackets = [];
+  state.archiveQueueOverflow = false;
+  state.archiveDeviceStatus = null;
   state.ble = new PulseFrameBle({
     onSamples: processPacket,
     onImu: processImuPacket,
     onPpgSync: processPpgSync,
+    onArchiveRecord: importDeviceArchiveRecord,
+    onArchiveComplete: result => {
+      state.lastArchiveSyncRecords = Number(result?.records) || 0;
+      if (state.lastArchiveSyncRecords) {
+        setText('recordingNote', `Recovered ${state.lastArchiveSyncRecords} offline data block(s) from your glasses.`);
+      }
+    },
     onDisconnect: () => {
       updateConnectionUi(false);
-      if (state.recording) finishRecording('interrupted', false).catch(console.error);
+      if (state.recording) {
+        flushPendingPpgMotionAssociations(true);
+        flushSamples().then(() => persistSessionMetadata()).catch(error => console.warn('Could not save the disconnect boundary:', error));
+        setText('recordingNote', 'Phone disconnected. Monitoring continues on the glasses; reconnect to recover saved data.');
+      }
     },
     onStatus: message => setText('recordingNote', message)
   });
@@ -738,13 +907,134 @@ async function connectDevice() {
   const deviceName = await state.ble.connect();
   updateConnectionUi(true, deviceName);
   updateMotionUi(state.lastMotionMetric, true);
+
+  let deviceStatus = null;
+  try { deviceStatus = await state.ble.readArchiveStatus(); }
+  catch (error) { console.warn('Could not read device archive status:', error); }
+  state.archiveDeviceStatus = deviceStatus;
+
+  if (deviceStatus?.recordingActive && Number(deviceStatus.deviceSessionId) > 0) {
+    let session = await findSessionByDeviceSessionId(deviceStatus.deviceSessionId);
+    if (!session && state.activeSession?.deviceSessionId === deviceStatus.deviceSessionId) session = state.activeSession;
+    if (!session) {
+      session = createRecoveredSession({
+        deviceSessionId: deviceStatus.deviceSessionId,
+        sessionStartedAt: deviceStatus.sessionStartedAt
+      }, true, deviceStatus.imuAvailable);
+      session.id = await createSession(session);
+    } else if (!session.deviceSessionId) {
+      session.deviceSessionId = deviceStatus.deviceSessionId;
+    }
+    await hydrateRecordingRuntime(session, deviceStatus);
+  }
+
+  let archiveSyncSucceeded = !state.ble.archiveControlCharacteristic;
+  if (state.ble.archiveControlCharacteristic) {
+    state.archiveSyncInProgress = true;
+    setText('recordingNote', 'Synchronising saved data from your glasses…');
+    try {
+      const result = await state.ble.syncOfflineArchive();
+      archiveSyncSucceeded = true;
+      state.lastArchiveSyncRecords = Number(result?.records) || 0;
+    } catch (error) {
+      state.archiveSyncInProgress = false;
+      if (state.activeSession) {
+        state.activeSession.archiveSyncStatus = 'pending_retry';
+        await updateSession(state.activeSession).catch(() => {});
+      }
+      setText('recordingNote', /could not commit the latest offline block/i.test(error.message)
+        ? 'The glasses could not save the latest offline block to flash. Earlier committed blocks remain available; the current partial block may be lost if the device loses power. Review recording completeness and check the device storage.'
+        : 'Some saved data could not be transferred. Unacknowledged committed blocks remain on the glasses; reconnect and retry the sync.');
+      setError(`Offline data synchronisation failed: ${error.message}`);
+    }
+
+    let afterStatus = deviceStatus;
+    try { afterStatus = await state.ble.readArchiveStatus() || deviceStatus; }
+    catch (error) { console.warn('Could not refresh device archive status:', error); }
+    state.archiveDeviceStatus = afterStatus;
+    if (afterStatus?.recordingActive && Number(afterStatus.deviceSessionId) > 0) {
+      let session = await findSessionByDeviceSessionId(afterStatus.deviceSessionId);
+      if (session) {
+        if (!state.activeSession || state.activeSession.deviceSessionId !== afterStatus.deviceSessionId) {
+          await hydrateRecordingRuntime(session, afterStatus);
+        } else {
+          state.activeSession = session;
+          state.recording = true;
+          state.sessionStartWallTime = Number(session.startedAt) || Date.now();
+          state.ppgStreamOffsetMs = Number(afterStatus.ppgStreamOffsetMs) || 0;
+          state.ppgSyncReceived = Boolean(state.ble.ppgSyncAvailable);
+          state.nextChunkNo = Number(session.lastChunkNo) + 1 || state.nextChunkNo;
+          state.rawChunksSaved = Number(session.rawChunksSaved) || state.rawChunksSaved;
+          state.rawChunksFailed = Number(session.rawChunksFailed) || state.rawChunksFailed;
+          state.lastExpectedIndex = Math.max(
+            Number(session.lastPpgSampleIndex) || 0,
+            Number(session.archiveMaxSampleIndex) || 0
+          );
+          if (!durationTimer) {
+            durationTimer = window.setInterval(() => {
+              if (state.recording) setText('durationValue', formatDuration(Math.floor((Date.now() - state.sessionStartWallTime) / 1000)));
+            }, 500);
+          }
+        }
+      }
+    }
+    await drainQueuedLivePackets(afterStatus);
+
+    if (state.activeSession && !afterStatus?.recordingActive) {
+      await finishRecording('interrupted', false);
+    } else if (state.recording) {
+      const warnings = [];
+      if (afterStatus?.archiveWriteFailed) warnings.push('The glasses reported an offline-storage write failure');
+      if (afterStatus?.overflowCount) warnings.push(`${afterStatus.overflowCount} archive block(s) were lost or overwritten`);
+      if (afterStatus?.previousSessionInterrupted) warnings.push('The glasses restarted during an earlier capture; the unsaved final RAM block may be missing');
+      if (!archiveSyncSucceeded) warnings.push('Offline transfer is incomplete; reconnect to retry');
+      setText('recordingNote', warnings.length
+        ? `${warnings.join('. ')}. Review the recording completeness before relying on its trends.`
+        : (state.lastArchiveSyncRecords
+          ? `Recovered ${state.lastArchiveSyncRecords} block(s). Monitoring has resumed.`
+          : 'Monitoring has resumed on your glasses.'));
+      await updateSession(state.activeSession);
+    } else {
+      // A page reload or ESP32 reboot can leave a persisted session marked as
+      // recording even though the device is no longer capturing. Close it as
+      // interrupted after transferring the durable archive.
+      const orphanedSession = afterStatus?.deviceSessionId
+        ? await findSessionByDeviceSessionId(afterStatus.deviceSessionId)
+        : null;
+      if (orphanedSession && orphanedSession.status === 'recording' && !afterStatus?.recordingActive) {
+        orphanedSession.status = 'interrupted';
+        orphanedSession.endedAt = Math.max(
+          Date.now(),
+          Number(orphanedSession.startedAt) + (Number(orphanedSession.archiveMaxElapsedMs) || 0)
+        );
+        orphanedSession.durationSeconds = Math.max(0, (orphanedSession.endedAt - orphanedSession.startedAt) / 1000);
+        orphanedSession.archiveSyncStatus = archiveSyncSucceeded ? 'complete' : 'pending_retry';
+        await updateSession(orphanedSession);
+      }
+      const warnings = [];
+      if (afterStatus?.archiveWriteFailed) warnings.push('The glasses reported an offline-storage write failure');
+      if (afterStatus?.overflowCount) warnings.push(`${afterStatus.overflowCount} archive block(s) were lost or overwritten`);
+      if (afterStatus?.previousSessionInterrupted) warnings.push('The glasses restarted during capture; up to one partial 10-second block may not have reached flash');
+      if (!archiveSyncSucceeded) warnings.push('Some saved data remains on the glasses and needs another sync');
+      if (state.lastArchiveSyncRecords) warnings.push(`Recovered ${state.lastArchiveSyncRecords} archived block(s)`);
+      setText('recordingNote', warnings.length ? `${warnings.join('. ')}.` : 'Device connected. Saved data has been synchronised.');
+    }
+  } else if (state.recording) {
+    setText('recordingNote', 'This firmware does not support offline recovery. Data captured while the phone was disconnected may be missing.');
+  }
+
   updateRecordingUi();
+  updateMotionUi(state.lastMotionMetric, true);
+  await renderHistory();
+  await renderAnalytics();
 }
 
 async function disconnectDevice() {
-  if (state.recording) await finishRecording('interrupted', true);
   await state.ble?.disconnect();
   updateConnectionUi(false);
+  if (state.recording) {
+    setText('recordingNote', 'Phone disconnected. Monitoring continues on the glasses; reconnect to recover saved data.');
+  }
 }
 
 async function startRecording() {
@@ -802,7 +1092,7 @@ async function startRecording() {
     spo2InvalidSamples: 0,
     signalEvents: [],
     metrics: [],
-    firmware: 'PulseFrame ESP32-C3 BLE firmware M3.0.3 (PPG v1 + IMU v1 + PPG stream sync v1)',
+    firmware: 'PulseFrame ESP32-C3 BLE firmware v4.2.0 (PPG/IMU + shared clock + tiered offline archive v1)',
     processing: 'PulseFrame PPG pipeline with optical quality gating, exploratory respiratory estimation, session-adaptive motion calibration and coarse shared-clock PPG/IMU association',
     appVersion: APP_VERSION
   };
@@ -858,7 +1148,20 @@ async function startRecording() {
   try {
     state.recording = true;
     updateRecordingUi();
-    const streamClockSynced = await state.ble.startStream();
+    const streamClockSynced = await state.ble.startStream(session.startedAt);
+    try {
+      const deviceStatus = await state.ble.readArchiveStatus();
+      if (deviceStatus && Number(deviceStatus.deviceSessionId) > 0) {
+        session.deviceSessionId = Number(deviceStatus.deviceSessionId);
+        session.startedAt = Number(deviceStatus.sessionStartedAt) || session.startedAt;
+        session.lastPpgSampleIndex = Number(deviceStatus.ppgSampleIndex) || 0;
+        session.deviceCaptureVersion = 'PulseFrame firmware v4.2.0; tiered offline archive v1';
+        state.sessionStartWallTime = session.startedAt;
+        await updateSession(session);
+      }
+    } catch (statusError) {
+      console.warn('Could not attach the firmware session identifier:', statusError);
+    }
     if (state.ble.ppgSyncAvailable && !streamClockSynced) {
       setText('recordingNote', 'PPG/IMU sync timestamp was not received. Raw recordings will be retained with a zero-offset fallback, but motion/PPG alignment will be marked unavailable.');
     }
@@ -888,6 +1191,25 @@ async function finishRecording(status = 'completed', sendStop = true) {
     await new Promise(resolve => setTimeout(resolve, 250));
   }
 
+  let archiveSyncFailed = false;
+  if (state.connected && state.ble?.archiveControlCharacteristic) {
+    state.archiveSyncInProgress = true;
+    try {
+      const result = await state.ble.syncOfflineArchive();
+      state.lastArchiveSyncRecords = Number(result?.records) || state.lastArchiveSyncRecords;
+      state.activeSession.archiveSyncStatus = 'complete';
+    } catch (error) {
+      archiveSyncFailed = true;
+      state.activeSession.archiveSyncStatus = 'pending_retry';
+      console.warn('Final offline archive sync failed:', error);
+    } finally {
+      let statusSnapshot = null;
+      try { statusSnapshot = await state.ble.readArchiveStatus(); } catch { /* status is supplementary */ }
+      state.archiveDeviceStatus = statusSnapshot || state.archiveDeviceStatus;
+      await drainQueuedLivePackets(statusSnapshot || state.archiveDeviceStatus);
+    }
+  }
+
   if (state.ble?.ppgSyncAvailable && !state.ppgSyncReceived) {
     // Preserve recordings from a failed sync notification with an explicit
     // zero-offset fallback. Such sessions are not considered fully aligned.
@@ -914,15 +1236,18 @@ async function finishRecording(status = 'completed', sendStop = true) {
   await state.writeQueue;
 
   const session = state.activeSession;
-  session.rawChunksSaved = state.rawChunksSaved;
-  session.rawChunksFailed = state.rawChunksFailed;
-  session.rawDataStorageStatus = classifyRawStorageStatus(state.rawChunksSaved, state.rawChunksFailed);
-  session.rawSampleDataAvailable = state.rawChunksSaved > 0;
+  session.rawChunksSaved = Math.max(Number(session.rawChunksSaved) || 0, state.rawChunksSaved);
+  session.rawChunksFailed = Math.max(Number(session.rawChunksFailed) || 0, state.rawChunksFailed);
+  session.rawDataStorageStatus = state.rawChunksFailed > 0
+    ? classifyRawStorageStatus(session.rawChunksSaved, session.rawChunksFailed)
+    : (session.rawChunksSaved > 0 || Number(session.archiveRecordCount) > 0 ? 'saved' : 'no_samples');
+  session.rawSampleDataAvailable = session.rawChunksSaved > 0 || (session.archiveCoverage || []).length > 0;
   const lastSampleIndex = state.lastExpectedIndex === null ? null : state.lastExpectedIndex - 1;
   if (state.activeContactEvent) closeActiveContactEvent(lastSampleIndex);
   session.endedAt = Date.now();
   session.durationSeconds = Math.max(0, (session.endedAt - session.startedAt) / 1000);
-  session.status = status;
+  session.status = archiveSyncFailed && status === 'completed' ? 'completed_pending_archive_sync' : status;
+  if (archiveSyncFailed) session.archiveSyncStatus = 'pending_retry';
   session.missingSamples = state.missingSamples;
   session.duplicateSamples = state.duplicateSamples;
   session.invalidSampleRecords = state.invalidSampleRecords;
@@ -951,7 +1276,7 @@ async function finishRecording(status = 'completed', sendStop = true) {
     associationToleranceMs: MAX_PPG_IMU_ASSOCIATION_MS,
     futureBracketWaitMs: IMU_FUTURE_WAIT_MS,
     sampleRateHz: 25,
-    classifier: 'M3.0.3 session-adaptive 5-MAD motion classifier with Phase-3 resting fallback'
+    classifier: 'M3.0.4 session-adaptive 5-MAD motion classifier with Phase-3 resting fallback'
   };
   session.summary = summarizeSession(
     session.metrics,
@@ -969,7 +1294,9 @@ async function finishRecording(status = 'completed', sendStop = true) {
   state.lastMotionMetric = null;
   state.motionHistory = [];
   updateMotionUi(null, state.connected);
-  setText('recordingNote', status === 'completed' ? 'Session saved on this phone.' : 'Session ended early. The data received so far was saved.');
+  setText('recordingNote', archiveSyncFailed
+    ? 'Monitoring stopped, but some glasses-side data still needs to sync. Reconnect PulseFrame and retry before clearing the device archive.'
+    : (status === 'completed' ? 'Session saved on this phone.' : 'Session ended early. The data received so far was saved.'));
   setText('streamStatus', state.connected ? 'Connected · idle' : 'Device disconnected');
   await pruneExpiredRawData().catch(error => console.warn('Raw sample retention cleanup failed:', error));
   await renderHistory();
@@ -1068,7 +1395,9 @@ async function openSessionDetail(sessionId) {
         : session.rawDataStorageStatus === 'no_samples'
           ? 'No sensor samples were received in this session.'
           : 'Original sensor samples are available in this browser until the selected retention period ends.';
-  $('detailContext').textContent = rawStatus;
+  const compactedNote = (session.dailyAggregates?.length || session.dailySignalAggregates?.length)
+    ? ' Older history is represented by daily aggregates, not individual sensor samples.' : '';
+  $('detailContext').textContent = rawStatus + compactedNote;
 
   const movement = session.motionSummary?.stateCounts || {};
   const dominantMovement = Object.entries(movement).sort((a, b) => b[1] - a[1])[0]?.[0];
@@ -1108,10 +1437,12 @@ async function openSessionDetail(sessionId) {
     eventList.append(note);
   }
 
-  const hrPoints = (session.metrics || [])
-    .filter(metric => Number.isFinite(metric.hr) && metric.quality !== 'POOR')
-    .map(metric => ({ hr: metric.hr }));
-  drawTrend($('detailHrChart'), hrPoints);
+  const hrPoints = [
+    ...(session.dailyAggregates || []).filter(row => Number.isFinite(row.meanHr)).map(row => ({ time: Date.parse(`${row.day}T12:00:00Z`), hr: row.meanHr })),
+    ...(session.metrics || []).filter(metric => Number.isFinite(metric.hr) && metric.quality !== 'POOR')
+      .map(metric => ({ time: Number(session.startedAt) + Number(metric.elapsedSeconds || 0) * 1000, hr: metric.hr }))
+  ].sort((a, b) => a.time - b.time);
+  drawTrend($('detailHrChart'), hrPoints.slice(-180));
   $('exportMetadataButton').onclick = () => exportSessionMetadata(session);
   $('deleteSessionButton').onclick = async () => {
     if (!confirm('Delete this session, its summary and any remaining raw samples from this phone?')) return;
@@ -1158,7 +1489,13 @@ async function renderAnalytics() {
   const sessions = await getAllSessions();
   const allMetrics = sessions.flatMap(session => session.metrics || []);
   const qualified = allMetrics.filter(metric => Number.isFinite(metric.hr) && metric.quality !== 'POOR');
-  const average = hrsMean(qualified);
+  const dailyRows = sessions.flatMap(session => session.dailyAggregates || []);
+  const dailyHrRows = dailyRows.filter(row => Number.isFinite(row.meanHr) && Number(row.hrCount) > 0);
+  const recentHrSum = qualified.reduce((sum, metric) => sum + metric.hr, 0);
+  const historicHrSum = dailyHrRows.reduce((sum, row) => sum + Number(row.meanHr) * Number(row.hrCount), 0);
+  const historicHrCount = dailyHrRows.reduce((sum, row) => sum + Number(row.hrCount), 0);
+  const average = (qualified.length + historicHrCount) > 0
+    ? Math.round((recentHrSum + historicHrSum) / (qualified.length + historicHrCount)) : null;
   const stillPulseValues = allMetrics
     .filter(metric => Number.isFinite(metric.hr) && metric.quality !== 'POOR' &&
       metric.motionState === 'STATIONARY' && metric.motionAssociationStatus === 'MATCHED')
@@ -1172,6 +1509,10 @@ async function renderAnalytics() {
     session.duplicateSamples || 0, session.signalEvents || [], session
   ));
   const coverage = summaries.map(summary => summary.reportableHrWindowPercent).filter(Number.isFinite);
+  const dailyMetricCount = dailyRows.reduce((sum, row) => sum + Math.max(0, Number(row.metricCount) || 0), 0);
+  const dailyQualifiedCount = dailyRows.reduce((sum, row) => sum + Math.max(0, Number(row.qualifiedHrCount ?? row.hrCount) || 0), 0);
+  const recentMetricCount = allMetrics.length;
+  const recentQualifiedCount = qualified.length;
   const totalExpected = sessions.reduce((sum, session) => sum + Math.max(0, Number(session.sampleCount) || 0) + Math.max(0, Number(session.missingSamples) || 0), 0);
   const totalReceived = sessions.reduce((sum, session) => sum + Math.max(0, Number(session.sampleCount) || 0), 0);
 
@@ -1180,15 +1521,25 @@ async function renderAnalytics() {
   setText('analyticsStillPulse', stillPulseMedian === null ? '--' : String(Math.round(stillPulseMedian)));
   const medianResp = medianValue(rrValues);
   setText('analyticsResp', medianResp === null ? '--' : medianResp.toFixed(1));
-  setText('analyticsCoverage', coverage.length ? (coverage.reduce((a, b) => a + b, 0) / coverage.length).toFixed(1) : '--');
+  const totalMetricWindows = recentMetricCount + dailyMetricCount;
+  const totalQualifiedWindows = recentQualifiedCount + dailyQualifiedCount;
+  setText('analyticsCoverage', totalMetricWindows > 0
+    ? (100 * totalQualifiedWindows / totalMetricWindows).toFixed(1)
+    : (coverage.length ? (coverage.reduce((a, b) => a + b, 0) / coverage.length).toFixed(1) : '--'));
   setText('analyticsIntegrity', totalExpected > 0 ? (100 * totalReceived / totalExpected).toFixed(1) : '--');
 
   const points = [];
-  for (const session of [...sessions].reverse()) {
+  for (const session of sessions) {
     for (const metric of (session.metrics || [])) {
-      if (Number.isFinite(metric.hr) && metric.quality !== 'POOR') points.push({ hr: metric.hr });
+      if (Number.isFinite(metric.hr) && metric.quality !== 'POOR') {
+        points.push({ time: Number(session.startedAt) + Number(metric.elapsedSeconds || 0) * 1000, hr: metric.hr });
+      }
+    }
+    for (const row of (session.dailyAggregates || [])) {
+      if (Number.isFinite(row.meanHr)) points.push({ time: Date.parse(`${row.day}T12:00:00Z`), hr: row.meanHr, aggregated: true });
     }
   }
+  points.sort((a, b) => a.time - b.time);
   drawTrend($('analyticsChart'), points.slice(-180));
 
   const movement = summarizeMovement(sessions);
@@ -1227,30 +1578,120 @@ async function updateStorageUi() {
   try { persisted = await navigator.storage?.persisted?.(); } catch { /* unsupported */ }
   setText('storagePersistence', persisted ? 'Protected from routine eviction' : 'Best-effort browser storage');
   const days = currentRawRetentionDays();
-  setText('retentionStatus', `Original samples are kept for ${days} days. Session summaries remain until you delete them.`);
+  setText('retentionStatus', `Full-resolution samples: ${days} days. Compact 25 Hz waveform: up to 30 days. Detailed analysis points: 90 days, then daily averages are retained.`);
+  const archiveStatus = state.archiveDeviceStatus;
+  setText('deviceArchiveStatus', archiveStatus?.archiveWriteFailed
+    ? 'Glasses storage reported a write problem. Reconnect and review recording completeness.'
+    : archiveStatus?.overflowCount
+      ? `The glasses report ${archiveStatus.overflowCount} archived block(s) lost or overwritten.`
+      : archiveStatus?.previousSessionInterrupted
+        ? 'The glasses restarted during capture. A final partial block may be missing.'
+        : 'When disconnected, the glasses retain recent waveforms and progressively compact older data. Reconnect to synchronise it.');
 }
 
 function currentRawRetentionDays() {
   return normalizeRetentionDays(localStorage.getItem(RAW_RETENTION_KEY), 7);
 }
 
+async function chunkAbsoluteTimeMs(session, chunk) {
+  const archiveElapsed = Number(chunk.archiveElapsedStartMs);
+  if (Number.isFinite(archiveElapsed)) return Number(session.startedAt) + archiveElapsed;
+  const sampleElapsed = Number(chunk.samples?.[0]?.timeSeconds);
+  if (Number.isFinite(sampleElapsed)) return Number(session.startedAt) + sampleElapsed * 1000;
+  const imuElapsed = Number(chunk.imuSamples?.[0]?.elapsedMs);
+  if (Number.isFinite(imuElapsed)) return Number(session.startedAt) + imuElapsed;
+  return Number(chunk.savedAt) || Number(session.startedAt);
+}
+
 async function pruneExpiredRawData(days = currentRawRetentionDays()) {
-  const cutoff = Date.now() - days * 24 * 60 * 60 * 1000;
-  const sessions = await getAllSessions();
-  let prunedSessions = 0;
-  for (const session of sessions) {
-    const completedAt = Number(session.endedAt || session.startedAt);
-    if (session.status === 'recording' || session.rawDataPrunedAt || !Number.isFinite(completedAt) || completedAt >= cutoff) continue;
+  await state.writeQueue.catch(() => {});
+  const now = Date.now();
+  const rawCutoff = now - days * 24 * 60 * 60 * 1000;
+  const mediumCutoff = now - 30 * 24 * 60 * 60 * 1000;
+  const detailMetricCutoff = now - 90 * 24 * 60 * 60 * 1000;
+  const summaryCutoff = now - 365 * 24 * 60 * 60 * 1000;
+  const storedSessions = await getAllSessions();
+  let prunedChunks = 0;
+
+  for (const storedSession of storedSessions) {
+    // For an active session use the in-memory metrics and latest counters rather
+    // than overwriting them with a stale IndexedDB snapshot.
+    const isActive = state.activeSession?.id === storedSession.id && state.recording;
+    const session = isActive ? state.activeSession : storedSession;
     const chunks = await getSessionChunks(session.id);
-    if (!chunks.length) continue;
-    await deleteSessionChunks(session.id);
-    session.rawDataPrunedAt = Date.now();
+    const remove = [];
+    let sawWaveform = false;
+
+    for (const chunk of chunks) {
+      const hasWaveform = (chunk.samples?.length || 0) > 0 || (chunk.imuSamples?.length || 0) > 0;
+      const tier = String(chunk.archiveTier || '').toLowerCase();
+      const resolution = String(chunk.resolution || '').toLowerCase();
+      const when = await chunkAbsoluteTimeMs(session, chunk);
+      const isRaw = ['raw', 'live_raw'].includes(resolution) || (!resolution && hasWaveform) || tier === 'raw';
+      const isMedium = resolution === 'medium' || tier === 'medium';
+      if (hasWaveform) sawWaveform = true;
+
+      if ((isRaw && when < rawCutoff) || (isMedium && when < mediumCutoff)) {
+        remove.push(chunk);
+        continue;
+      }
+
+      const aggregation = String(chunk.archiveSummary?.aggregation || tier).toLowerCase();
+      const isCompactSummary = Boolean(chunk.archiveSummary) && ['minute', 'hourly', 'daily'].includes(aggregation);
+      if (isCompactSummary && when < summaryCutoff) {
+        const day = new Date(when).toISOString().slice(0, 10);
+        if (chunk.archiveSummaryEligibleForDailyRollup !== false) {
+          // Legacy v4.1 chunks have no eligibility flag and are retained using
+          // their prior best-effort semantics. v4.2 explicitly excludes any
+          // summary whose represented PPG interval overlapped another tier.
+          addDailySignalSummary(session, chunk.archiveSummary, day);
+        }
+        remove.push(chunk);
+      }
+    }
+
+    // Keep fine-grained derived estimates for 90 days; daily means/distributions
+    // carry the historical trend forward without pretending to retain raw data.
+    if (!isActive) {
+      const rolled = rollupOldMetrics(session, detailMetricCutoff);
+      session.metrics = rolled.metrics;
+      session.dailyAggregates = rolled.dailyAggregates;
+      session.compactedMetricCount = (Number(session.compactedMetricCount) || 0) + rolled.compactedMetricCount;
+    }
+
+    const removingIds = new Set(remove.map(chunk => chunk.id));
+    const remainingWaveform = chunks.some(chunk => !removingIds.has(chunk.id) &&
+      ((chunk.samples?.length || 0) > 0 || (chunk.imuSamples?.length || 0) > 0));
     session.rawRetentionDays = days;
-    session.rawSampleDataAvailable = false;
-    await updateSession(session);
-    prunedSessions++;
+    session.rawDataRetentionUpdatedAt = now;
+    session.rawSampleDataAvailable = remainingWaveform;
+    if (sawWaveform && !remainingWaveform) session.rawDataPrunedAt = now;
+    else if (remainingWaveform) session.rawDataPrunedAt = null;
+    session.compactWaveformAvailable = chunks.some(chunk => !removingIds.has(chunk.id) &&
+      (chunk.resolution === 'medium' || chunk.archiveTier === 'medium'));
+    session.lastDataCompactionAt = now;
+
+    // Older v4.1 builds kept one idempotency key per compact summary. The
+    // session+source deletion transaction below makes those keys unnecessary.
+    delete session.dailySignalSummaryKeys;
+    if (isActive) {
+      await state.writeQueue.catch(() => {});
+      Object.assign(state.activeSession, session);
+      if (remove.length) {
+        await updateSessionAndDeleteChunks(state.activeSession, remove.map(chunk => chunk.id));
+      } else {
+        await updateSession(state.activeSession);
+      }
+    } else if (remove.length) {
+      await updateSessionAndDeleteChunks(session, remove.map(chunk => chunk.id));
+    } else {
+      await updateSession(session);
+    }
+    // Aggregate replacement and source cleanup are committed atomically.
+    prunedChunks += remove.length;
   }
-  return prunedSessions;
+  await updateStorageUi();
+  return prunedChunks;
 }
 
 async function exportAllData() {
@@ -1361,7 +1802,7 @@ async function initialize() {
     try {
       const pruned = await pruneExpiredRawData(days);
       setText('retentionStatus', pruned
-        ? `Removed expired raw samples from ${pruned} session(s). Session summaries were preserved.`
+        ? `Removed ${pruned} expired raw-data block(s). Session summaries were preserved.`
         : `Original samples are kept for ${days} days. Session summaries remain until you delete them.`);
       await renderHistory();
       await updateStorageUi();

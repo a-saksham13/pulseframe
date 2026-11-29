@@ -8,9 +8,12 @@ const firmware = await readFile(
 const ble = await readFile(new URL('../docs/js/ble.js', import.meta.url), 'utf8');
 const app = await readFile(new URL('../docs/js/app.js', import.meta.url), 'utf8');
 const motion = await readFile(new URL('../docs/js/motion.js', import.meta.url), 'utf8');
+const archive = await readFile(new URL('../firmware/PulseFrame_ESP32C3/OfflineArchive.h', import.meta.url), 'utf8');
+const archiveJs = await readFile(new URL('../docs/js/offline-archive.js', import.meta.url), 'utf8');
+const partitions = await readFile(new URL('../firmware/PulseFrame_ESP32C3/partitions.csv', import.meta.url), 'utf8');
 
 // Shared I2C bus and expected sensor addresses.
-assert.match(firmware, /PulseFrame M3\.0\.3 starting\.\.\./);
+assert.match(firmware, /PulseFrame v4\.2\.0 starting\.\.\./);
 assert.match(firmware, /Wire\.begin\(PIN_SDA, PIN_SCL\)/);
 assert.match(firmware, /static constexpr int PIN_SDA = D4/);
 assert.match(firmware, /static constexpr int PIN_SCL = D5/);
@@ -25,8 +28,8 @@ assert.match(firmware, /PPG_SYNC_UUID\s*=\s*"9f7a0006-8f2b-4d9a-a3c1-6f5e2a1b000
 assert.match(firmware, /ppgSyncCharacteristic = service->createCharacteristic\([\s\S]*?PPG_SYNC_UUID,[\s\S]*?NIMBLE_PROPERTY::READ \| NIMBLE_PROPERTY::NOTIFY/);
 assert.match(firmware, /ppgSyncCharacteristic->setValue\(ppgSyncPacket, sizeof\(ppgSyncPacket\)\)/);
 assert.match(firmware, /ppgSyncCharacteristic->notify\(ppgSyncPacket, sizeof\(ppgSyncPacket\)\)/);
-assert.match(firmware, /ppgSampleIndex == 0 && !ppgSyncSent/);
-assert.match(firmware, /firstSampleElapsedMs = \(micros\(\) - streamStartMicros\) \/ 1000UL/);
+assert.match(firmware, /currentIndex == 0 && !ppgSyncSent/);
+assert.match(firmware, /elapsedSinceStreamStartMs\(\)/);
 assert.match(firmware, /if \(ppgSyncCharacteristic\) ppgSyncCharacteristic->setValue\("PPG_SYNC_V1"\)/);
 assert.match(firmware, /imuStatusCharacteristic->setValue\(imuAvailable \? "IMU_READY" : "NO_IMU"\)/);
 
@@ -37,14 +40,42 @@ assert.match(firmware, /MPU6050_RANGE_4_G/);
 assert.match(firmware, /MPU6050_RANGE_500_DEG/);
 assert.match(firmware, /MPU6050_BAND_10_HZ/);
 assert.match(firmware, /WARNING: MPU6050 not detected\. PPG-only mode remains available\./);
-assert.match(firmware, /if \(!imuAvailable \|\| !imuCharacteristic/);
+assert.match(firmware, /if \(!imuAvailable \|\| !recordingActive\) return;/);
 assert.match(firmware, /accelerationToMilliG/);
 assert.match(firmware, /gyroToDeciDps/);
+assert.match(archive, /RAW_SLOTS = 30/);
+assert.match(archive, /MEDIUM_SLOTS = 180/);
+assert.match(archive, /MINUTE_SLOTS = 2500/);
+assert.match(archive, /HOUR_SLOTS = 1500/);
+assert.match(archive, /DAY_SLOTS = 5000/);
+assert.match(archive, /writeU32\(&summaryPayload\[52\], originalPpgCount\)/);
+assert.match(archive, /header\.flags = imuCount/);
+assert.match(archive, /medium\.flags = rawHeader\.flags/);
+assert.match(archive, /writeU32\(&summaryPayload\[8\], originalImuCount\)/);
+assert.match(archive, /if \(imuCount > 250/);
+assert.match(app, /updateSessionAndDeleteChunks/);
+assert.match(app, /\['minute', 'hourly', 'daily'\]/);
+assert.match(archive, /LittleFS\.begin\(firstFormat, .*spiffs/);
+assert.match(partitions, /factory,\s+app,\s+factory,\s+0x10000,\s+0x1C0000/);
+assert.match(partitions, /spiffs,\s+data, spiffs,\s+0x1D0000,\s+0x220000/);
+assert.match(firmware, /archiveCapture = true/);
+assert.match(firmware, /offlineArchive\.storeRaw/);
+assert.match(firmware, /offlineCapturePayload/);
+assert.match(firmware, /offlineArchive\.pinRecord\(info\.header\.recordId\)/);
+assert.match(firmware, /offlineArchive\.unpinRecord\(archivePinnedRecordId\)/);
+assert.match(firmware, /offlineCapturePayload/);
+assert.match(archive, /_hourRetireScratch/);
+assert.match(firmware, /ackFrame\[6\] = acknowledged \? 1 : 0/);
+assert.match(archive, /skipPinned && _pinnedRecordId/);
 
 // Browser must subscribe to sync and can recover a missed notification by readback.
 assert.match(ble, /ppgSync: '9f7a0006-8f2b-4d9a-a3c1-6f5e2a1b0001'/);
 assert.match(ble, /startNotifications\(\)[\s\S]*?ppgSyncAvailable = true/);
 assert.match(ble, /ppgSyncCharacteristic\.readValue\(\)/);
+assert.match(ble, /writeArchiveAck\(record\.recordId\)[\s\S]*?requestNextArchiveRecord\(\)/);
+assert.match(ble, /resolveArchiveAck\(decoded\)/);
+assert.match(archiveJs, /Archive ACK confirmation/);
+assert.match(ble, /refreshArchiveSyncTimeout\(\)[\s\S]*?60000/);
 assert.match(ble, /decodePpgSyncPacket/);
 assert.match(app, /firmware_shared_stream_clock_v1/);
 assert.match(app, /motionCalibrationInProgress[\s\S]*?restartCalibration\(\)/);
@@ -63,8 +94,13 @@ assert.match(motion, /CALIBRATION_MAX_ACCEL_MAD_MG = 3\.0/);
 assert.match(motion, /CALIBRATION_MAX_GYRO_MAD_DPS = 0\.25/);
 assert.doesNotMatch(app, /state\.motionProcessor\.reset\(\);\s*state\.ppgStreamOffsetMs = null/);
 
-assert.match(firmware, /if \(command == 0x01 && clientConnected && !streaming\)[\s\S]*?beginStreaming\(\);\s*\}/);
+assert.match(firmware, /if \(command == 0x01 && clientConnected && !recordingActive\)[\s\S]*?beginStreaming\(epoch\);/);
+assert.match(firmware, /if \(command == 0x01 && !archiveTxActive\)[\s\S]*?loadOldest/);
+assert.match(firmware, /offlineArchive\.acknowledge\(acknowledgedId\)/);
+assert.match(firmware, /uint8_t ackFrame\[7\] = \{0xA7, 0x06\}/);
+assert.match(firmware, /0xA7, 0x05, 0x01/);
+assert.match(firmware, /archiveCapture = false;[\s\S]*?streaming = true;/);
 assert.doesNotMatch(firmware, /beginStreaming\(\);\s*beginStreaming\(\);/);
 assert.match(firmware, /static void endStreaming\(\)[\s\S]*?drainPpgFifo\(true\);[\s\S]*?sendPpgPacket\(\);[\s\S]*?streaming = false/);
 
-console.log('M3.0.4 firmware/BLE/app static contract checks: PASS');
+console.log('PulseFrame v4.2.0 firmware/BLE/app static contract checks: PASS');

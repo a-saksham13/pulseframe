@@ -13,6 +13,7 @@ const HR_MIN = 40;
 const HR_MAX = 200;
 const EVENT_TOLERANCE_SECONDS = 0.15;
 const CONSENSUS_TOLERANCE_BPM = 5;
+const SAMPLE_RATES_SUPPORTED = Object.freeze([25, 100]);
 const SAMPLE_RATE_SUPPORTED = 100;
 const TWO_PI = 2 * Math.PI;
 
@@ -27,6 +28,17 @@ const HR_SOS = [
   [1.0794898220693148e-3, 2.1589796441386297e-3, 1.0794898220693148e-3, 1.0, -1.7720892400740829, 0.82478879590079845],
   [1.0, 0.0, -1.0, 1.0, -1.7940163154176096, 0.80115107055875112],
   [1.0, -2.0, 1.0, 1.0, -1.9728975520867649, 0.97395848997384749]
+];
+
+// 25 Hz archive filters are generated with the same Butterworth definitions.
+const MORPHOLOGY_SOS_25 = [
+  [0.39133577250176854, 0.7826715450035371, 0.39133577250176854, 1.0, 0.48628855869959664, 0.23359467496937325],
+  [1.0, -2.0, 1.0, 1.0, -1.822637460649339, 0.8382713034083783]
+];
+const HR_SOS_25 = [
+  [0.041876828234771755, 0.08375365646954351, 0.041876828234771755, 1.0, -0.842898146053723, 0.49397710799123395],
+  [1.0, 0.0, -1.0, 1.0, -1.2690874792376394, 0.3600221530957565],
+  [1.0, -2.0, 1.0, 1.0, -1.882140396438565, 0.8983732290144412]
 ];
 
 // scipy.signal.butter(3, [0.1, 0.6], btype='bandpass', fs=4, output='sos')
@@ -120,9 +132,12 @@ function sosFiltFilt(input, sos, requestedPad = 15) {
   return restored.slice(pad, pad + x.length);
 }
 
-export function bandpassPpg(signal, branch = 'morphology') {
-  if (branch === 'hr') return sosFiltFilt(signal, HR_SOS);
-  if (branch === 'morphology') return sosFiltFilt(signal, MORPHOLOGY_SOS);
+export function bandpassPpg(signal, branch = 'morphology', fs = SAMPLE_RATE_SUPPORTED) {
+  if (!SAMPLE_RATES_SUPPORTED.includes(fs)) throw new Error(`Unsupported PPG sample rate: ${fs} Hz.`);
+  const morphologySos = fs === 25 ? MORPHOLOGY_SOS_25 : MORPHOLOGY_SOS;
+  const hrSos = fs === 25 ? HR_SOS_25 : HR_SOS;
+  if (branch === 'hr') return sosFiltFilt(signal, hrSos);
+  if (branch === 'morphology') return sosFiltFilt(signal, morphologySos);
   throw new Error(`Unknown PPG filter branch: ${branch}`);
 }
 
@@ -449,7 +464,7 @@ function chooseCommonPolarity(detectors) {
 }
 
 function detectAll(signal, fs) {
-  const x = bandpassPpg(signal, 'morphology');
+  const x = bandpassPpg(signal, 'morphology', fs);
   const preliminary = {
     prominence: detectProminence(x, fs),
     elgendi_erma: detectElgendi(x, fs),
@@ -915,7 +930,7 @@ function estimateRespiratoryRate(raw, orientedFiltered, peaks, fs) {
 }
 
 export function analyzePpgWindow(redRaw, irRaw, fs = SAMPLE_RATE_SUPPORTED, options = {}) {
-  if (fs !== SAMPLE_RATE_SUPPORTED) throw new Error('M2.5.5 browser processor is configured for 100 Hz recordings.');
+  if (!SAMPLE_RATES_SUPPORTED.includes(fs)) throw new Error('PulseFrame PPG processing supports 100 Hz live and 25 Hz compact-archive samples.');
   if (redRaw.length !== irRaw.length) throw new Error('RED and IR windows must have equal sample counts.');
   if (redRaw.length < fs * 8) throw new Error('At least 8 seconds of PPG data are required for an HR analysis window.');
   const red = Array.from(redRaw, Number);
@@ -951,7 +966,7 @@ export function analyzePpgWindow(redRaw, irRaw, fs = SAMPLE_RATE_SUPPORTED, opti
   const oriented = irResult.filtered.map(v => v * irResult.polarity);
   const ratio = ratioOfRatios(red, ir, redSelectedPeaks, oriented, selectedPeaks, fs, options.contactStatus || 'GOOD');
 
-  const hrFiltered = bandpassPpg(ir, 'hr');
+  const hrFiltered = bandpassPpg(ir, 'hr', fs);
   return {
     ready: true,
     hr: quality.label === 'POOR' ? null : recommendedHr,
@@ -1026,7 +1041,7 @@ class Biquad {
 
 export class PpgProcessor {
   constructor(sampleRate = SAMPLE_RATE_SUPPORTED) {
-    if (sampleRate !== SAMPLE_RATE_SUPPORTED) throw new Error('PpgProcessor currently supports 100 Hz only.');
+    if (!SAMPLE_RATES_SUPPORTED.includes(sampleRate)) throw new Error('PpgProcessor supports 100 Hz live and 25 Hz compact-archive samples.');
     this.fs = sampleRate;
     this.windowSize = sampleRate * 12;
     this.historySize = sampleRate * 60;

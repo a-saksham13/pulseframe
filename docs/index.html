@@ -175,10 +175,11 @@
         <div class="settings-stat"><span>Browser storage used</span><strong id="storageEstimate">Checking…</strong></div>
         <div class="settings-stat"><span>Storage protection</span><strong id="storagePersistence">Checking…</strong></div>
         <button class="button button-quiet" id="persistStorageButton">Protect saved data</button>
+        <p class="inline-note" id="deviceArchiveStatus">Reconnect to synchronise data stored on the glasses.</p>
       </article>
       <article class="panel settings-panel">
         <h3>Raw recording retention</h3>
-        <p>Original sensor samples are kept temporarily. Session summaries and derived trends remain after raw samples are cleared.</p>
+        <p>Recent waveforms are retained at full resolution, then in compact form. Older metrics are rolled into daily trends; long-term archive summaries preserve signal and movement statistics only.</p>
         <label class="settings-label" for="rawRetentionSelect">Keep original sensor samples for</label>
         <select id="rawRetentionSelect">
           <option value="3">3 days</option>

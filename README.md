@@ -11,10 +11,10 @@ The prototype uses a MAX30102 optical sensor and an MPU6050 inertial sensor conn
 - **Optical sensing:** MAX30102 red and infrared PPG, nominal 100 Hz.
 - **Motion sensing:** MPU6050 three-axis acceleration and angular rate, nominal 25 Hz.
 - **Embedded platform:** Seeed Studio XIAO ESP32-C3.
-- **Wireless link:** BLE GATT notifications with explicit PPG, IMU and stream-sync protocol v1 characteristics.
+- **Wireless link:** BLE GATT notifications for live PPG/IMU streams plus a checksummed, acknowledged offline-archive protocol.
 - **Application:** mobile-first static web app using Web Bluetooth; intended for Chrome on Android over HTTPS.
 - **Processing:** browser-side PPG filtering, pulse estimation, quality/contact gating, exploratory respiratory-rate estimation, and heuristic motion classification.
-- **Storage:** local IndexedDB sessions and raw sample blocks, configurable raw-data retention, JSON backup and restore. No cloud service or account is required.
+- **Storage:** a bounded, progressively compacted LittleFS archive on the ESP32 and local IndexedDB on the phone, with configurable retention and versioned JSON backup/restore. No cloud service or account is required.
 
 ## System architecture
 
@@ -26,7 +26,9 @@ flowchart LR
   end
   P -->|I²C| E[XIAO ESP32-C3\nAcquisition + timestamps]
   I -->|I²C| E
-  E -->|BLE GATT notifications| B[Android Chrome\nPulseFrame web app]
+  E -->|BLE live stream| B[Android Chrome\nPulseFrame web app]
+  E -->|BLE disconnected capture| F[(LittleFS\nbounded tiered archive)]
+  F -->|CRC-fragmented sync + ACK| B
   B --> S[PPG processing\nHR + signal/contact quality]
   B --> M[IMU processing\nMotion features + labels]
   S --> D[(IndexedDB\nlocal sessions and samples)]
@@ -34,7 +36,7 @@ flowchart LR
   D --> A[History, insights, exports\nand local backup]
 ```
 
-The browser is the normal data archive. The current firmware does **not** provide offline flash recording: on BLE disconnect it stops streaming and drains the MAX30102 FIFO without retaining those disconnected samples. This limitation and a bounded offline-buffer design are documented in [Data management](docs/research/DATA_MANAGEMENT.md).
+The phone remains the long-term archive. While a recording is active and BLE is disconnected, firmware stores 10-second blocks in a bounded LittleFS archive. As storage tiers fill, the oldest data is progressively reduced from raw to medium-resolution waveforms and then minute/hour/day signal-and-motion summaries. On reconnect, records are transferred and acknowledged only after the browser commits them to IndexedDB. The ESP32 buffer is a bounded recovery layer, not an unlimited or full-day raw logger; see [Data management](docs/research/DATA_MANAGEMENT.md).
 
 ## Hardware
 
@@ -81,7 +83,7 @@ Open `http://localhost:8000` on a supported development browser. This local serv
 
 ## Firmware and BLE protocol
 
-The included firmware is **M3.0.3**. The browser processing baseline refinement is **M3.0.4**. The app redesign and local-data management layer in this release are **v4.0.0**. These version labels refer to separate parts of the system; the included hardware firmware remains M3.0.3 and the BLE packet layouts are unchanged.
+The included firmware and browser application are **v4.2.0**. The browser motion-processing baseline is based on the M3.0.4 evaluation. Firmware v4.2.0 retains the original PPG v1, IMU v1 and stream-sync v1 packet layouts and adds offline archive protocol v1 on three new GATT characteristics.
 
 The BLE contract is described in [BLE protocol v1](docs/protocol/ble-protocol-v1.md). It defines:
 
@@ -89,8 +91,9 @@ The BLE contract is described in [BLE protocol v1](docs/protocol/ble-protocol-v1
 - One IMU sample per 20-byte notification, timestamped in milliseconds from the ESP32 stream-start clock.
 - An 8-byte PPG stream-sync notification that relates the first actual PPG FIFO sample to the IMU elapsed-time clock.
 - One-byte START (`0x01`) and STOP (`0x02`) commands.
+- Offline archive GET_NEXT and record-ID ACK commands, fragmented record frames and a 32-byte device status record. The phone ACKs only after its IndexedDB transaction has completed.
 
-To build the firmware, open `firmware/PulseFrame_ESP32C3/PulseFrame_ESP32C3.ino` in Arduino IDE, select the XIAO ESP32-C3 board and install the libraries listed in [hardware and firmware notes](docs/research/HARDWARE_AND_FIRMWARE.md). The firmware uses SparkFun MAX3010x, NimBLE-Arduino 2.x, Adafruit MPU6050, Adafruit Unified Sensor and Adafruit BusIO.
+To build the firmware, open `firmware/PulseFrame_ESP32C3/PulseFrame_ESP32C3.ino` in Arduino IDE with the adjacent `partitions.csv` present. The custom layout reserves 1.75 MiB for the app and 2.125 MiB for the LittleFS archive, so the actual Arduino binary must fit the app partition. Install the libraries listed in [hardware and firmware notes](docs/research/HARDWARE_AND_FIRMWARE.md): SparkFun MAX3010x, NimBLE-Arduino 2.x, Adafruit MPU6050, Adafruit Unified Sensor and Adafruit BusIO.
 
 ## Signal processing and outputs
 
@@ -148,11 +151,11 @@ The machine-readable, de-identified trial summary is in [`analysis/phase3_m3_0_4
 
 ## Data management
 
-The phone stores session metadata, derived metric windows, motion summaries and raw PPG/IMU sample chunks in IndexedDB. Raw chunk-write failures are recorded in each affected session as saved, partial, or not saved; the UI warns when live monitoring can continue but raw data is no longer being persisted. Default raw-sample retention is seven days and can be changed to 3, 7, 14 or 30 days. When raw samples expire, their chunks are deleted while session summaries and derived metrics are retained. A versioned JSON backup can be exported and restored; legacy unversioned PulseFrame exports are accepted by the current restore validator.
+The phone stores session metadata, derived metric windows, motion summaries and raw PPG/IMU sample chunks in IndexedDB. Default raw-sample retention is seven days (3, 7, 14 or 30 days selectable). Compact waveform blocks are retained for up to 30 days; detailed metric windows are retained for 90 days and then rolled into daily aggregates. Device minute/hour/day summaries older than 365 days are folded into phone-side daily signal aggregates when their sample interval is unique; overlapping summary statistics are excluded to prevent double counting. The aggregate update and source-chunk deletion are performed in one IndexedDB transaction. Versioned JSON backup/restore uses schema v3 and accepts v1, v2 and legacy exports.
 
-Browser storage is best-effort unless the browser grants persistence. The app displays storage usage and offers a user-initiated persistent-storage request. Regular backups are still recommended because browser data can be removed by the user, browser policies, or device cleanup. The current firmware does not capture data while disconnected; there is no ESP32 spool, replay, or phone-acknowledgement protocol in this release.
+The ESP32 keeps 5 minutes of raw 100 Hz PPG/25 Hz IMU blocks, 30 minutes of 25 Hz PPG/5 Hz IMU blocks, then progressively coarser minute, hour and session-relative day signal/motion summaries. Its 2.125 MiB LittleFS partition contains fixed-size rings plus a daily-compaction staging slot. The medium tier preserves averaged waveform samples; the summary tiers preserve signal distribution statistics and motion RMS, not heartbeats or clinical metrics. The 5,000-slot daily tier is finite and eventually overwrites its oldest unpinned entries, reporting overflow; its nominal 13.7-year equivalent assumes one bucket-producing session per day, and it is not calendar-aligned.
 
-See [data management and offline buffering](docs/research/DATA_MANAGEMENT.md) for retention behaviour, capacity estimates and the proposed bounded offline-transfer protocol.
+The browser requests archive records and validates CRC32 before atomically committing each record and session metadata to IndexedDB. It sends the device ACK only after the transaction completes and waits for an explicit matching ACK confirmation before requesting the next record. The firmware pins the in-flight record against compaction and uses separate transmit/capture buffers, so concurrent capture cannot overwrite a record being sent. If power is lost, the current uncommitted RAM block (up to about 10 seconds) may be lost; committed LittleFS records remain eligible for recovery. See [data management](docs/research/DATA_MANAGEMENT.md) and the [archive BLE protocol](docs/protocol/ble-protocol-v1.md) for the implementation and limitations.
 
 ## Tests and reproducibility
 
@@ -167,17 +170,17 @@ node --check docs/js/motion.js
 node analysis/phase3_m3_0_4_replay.mjs <folder-with-session-imu-csv-files> analysis-output/phase3_m3_0_4_replay.csv
 ```
 
-The automated tests cover BLE packet decoding, PPG processor outputs and guards, session summaries and continuity, optical-contact logic, motion calibration/classification, deferred timestamp association, firmware/BLE static contracts, and backup/retention validation. They do not compile the Arduino sketch or replace a physical XIAO/Android test. No Arduino compilation or live hardware acceptance test is claimed for this release.
+The automated tests cover BLE packet decoding, PPG processor outputs and guards, session summaries and continuity, optical-contact logic, motion calibration/classification, deferred timestamp association, firmware/BLE static contracts, backup/retention validation, archive frame/CRC decoding, exact original PPG/IMU sample accounting, and duplicate/overlapping archive imports. The `OfflineArchive.h` archive component was compiled with `g++ -std=c++17 -Wall -Wextra -Werror` against local Arduino/LittleFS/Preferences shims and exercised through raw-to-medium-to-minute compaction; the `.ino` sketch has not been built with Arduino-ESP32, and no physical XIAO/Android acceptance test is claimed for this release.
 
 See [analysis workflow notes](analysis/README.md) for the anonymized replay-file conventions. The optional Python respiratory-analysis script uses NumPy, pandas, SciPy and Matplotlib. Install its dependencies with `python -m pip install -r requirements-analysis.txt`; run `python analysis/scripts/analyze_breathing_trials.py --help` for its input format. It requires a recording CSV and a matching processor-summary JSON supplied by the researcher; no personal recording data is included here.
 
 ## Repository map
 
 ```text
-firmware/PulseFrame_ESP32C3/   Arduino firmware for XIAO ESP32-C3
+firmware/PulseFrame_ESP32C3/   Arduino firmware, LittleFS archive and custom partition table
 docs/                          Web application and project documentation
-   js/                         BLE, PPG, contact, motion, database and UI logic
-   protocol/                   BLE packet and GATT specification
+   js/                         BLE, live processing, archive import, retention and UI logic
+   protocol/                   Live stream and offline archive GATT specification
    research/                   Architecture, methods, evaluation and limitations
    hardware/                   Wiring notes
  analysis/                     Replay scripts, de-identified results and figures
@@ -195,6 +198,7 @@ docs/                          Web application and project documentation
 - Tamura, T. et al. (2014). *Current progress of photoplethysmography and SpO₂ for health monitoring*. [Biomedical Engineering Letters](https://doi.org/10.1007/s13534-014-0123-1).
 - Analog Devices. [MAX30102 product documentation](https://www.analog.com/en/products/max30102.html).
 - Seeed Studio. [XIAO ESP32C3 documentation](https://wiki.seeedstudio.com/XIAO_ESP32C3_Getting_Started/).
+- Espressif. [Arduino-ESP32 custom partition tables](https://docs.espressif.com/projects/arduino-esp32/en/latest/tutorials/partition_table.html).
 - Espressif. [ESP-IDF filesystem considerations](https://docs.espressif.com/projects/esp-idf/en/latest/esp32/api-guides/file-system-considerations.html).
 - MDN. [Storage quotas and eviction criteria](https://developer.mozilla.org/en-US/docs/Web/API/Storage_API/Storage_quotas_and_eviction_criteria).
 

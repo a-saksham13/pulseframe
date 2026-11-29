@@ -2,7 +2,7 @@
 
 ## Bill of materials
 
-- Seeed Studio XIAO ESP32-C3 development board.
+- Seeed Studio XIAO ESP32-C3 development board (4 MB flash).
 - MAX30102 reflective red/infrared PPG breakout.
 - GY-521 breakout containing the MPU6050 six-axis IMU.
 - Breadboard and jumper wires for bench testing.
@@ -23,8 +23,8 @@ Use a shared 3.3 V supply and common ground. The expected device addresses are M
 
 | Parameter | Value |
 |---|---|
-| PPG sensor | MAX30102 |
-| PPG channels | RED and IR |
+| Firmware version | 4.2.0 |
+| PPG sensor | MAX30102, RED + IR |
 | PPG sample rate | 100 Hz nominal |
 | IMU | MPU6050 |
 | Accelerometer range | ±4 g |
@@ -32,11 +32,10 @@ Use a shared 3.3 V supply and common ground. The expected device addresses are M
 | MPU6050 DLPF | 10 Hz |
 | IMU sample rate | 25 Hz nominal |
 | BLE device name | `PulseFrame` |
-| Firmware version included | M3.0.3 |
+| Filesystem | LittleFS on partition label `spiffs` |
+| Offline capture block | 10 seconds, at most 1,000 PPG and 250 IMU samples |
 
-The app-level M3.0.4 motion-baseline logic is browser-side. The firmware does not need a new flash for the M3.0.4 processing refinement or the v4.0.0 web interface changes.
-
-## Arduino dependencies
+## Arduino dependencies and build layout
 
 Install the following Arduino libraries:
 
@@ -46,12 +45,28 @@ Install the following Arduino libraries:
 - Adafruit Unified Sensor.
 - Adafruit BusIO.
 
-Open `firmware/PulseFrame_ESP32C3/PulseFrame_ESP32C3.ino`, select the XIAO ESP32-C3 board and the correct serial port, then build and upload through Arduino IDE. Serial output is configured for 115200 baud.
+Open `firmware/PulseFrame_ESP32C3/PulseFrame_ESP32C3.ino` in Arduino IDE. Keep `partitions.csv` beside the sketch; Arduino-ESP32 supports a sketch-local `partitions.csv` as a custom partition table. Build for the XIAO ESP32-C3 and confirm the resulting application fits the table's 1.75 MiB `factory` partition. The selected table allocates 2.125 MiB to the `spiffs` data partition mounted as LittleFS.
 
-## Firmware behaviour on BLE disconnect
+Changing the partition table requires reflashing the partition layout and may erase or invalidate previous archive data. Synchronise/export pending archive records before changing the table. The firmware does not provide a migration of existing archive files between partition layouts.
 
-The BLE disconnect callback clears `clientConnected` and `streaming`. In the main loop, the MAX30102 FIFO continues to be drained to prevent hardware FIFO overflow, but `keepSamples` is false while disconnected, so those samples are discarded. IMU sampling/notifications also require an active BLE connection and stream. The current firmware therefore does not provide offline recording or later replay.
+## Firmware acquisition and archive behaviour
 
-## Hardware validation status
+During a normal BLE connection, the firmware streams PPG and IMU notifications to the browser. If a recording is active when the BLE connection is lost, acquisition continues into a 10-second RAM block and then to the LittleFS raw ring. Reconnecting exposes the archive GATT characteristics; the browser imports records and acknowledges each record only after its IndexedDB transaction commits.
 
-The browser and firmware contracts are covered by static tests, and the JavaScript processors are exercised with synthetic streams and offline recordings. These tests do not compile the Arduino sketch or prove electrical behaviour on the physical board. No fresh Arduino build or live Android hardware acceptance test is claimed by this repository release.
+The archive is progressively compacted when tiers fill:
+
+- Recent raw: 100 Hz PPG and 25 Hz IMU.
+- Medium: 25 Hz PPG (groups of four averaged) and approximately 5 Hz IMU.
+- Older summary tiers: minute, hour and day buckets of optical distribution statistics and motion RMS values.
+
+See [data management](DATA_MANAGEMENT.md) and [BLE protocol](../protocol/ble-protocol-v1.md) for tier capacities, archive framing, commit/ACK sequence and limitations. Summary tiers do not preserve pulse waveform morphology and do not produce HR, SpO₂ or respiration values.
+
+## Restart and failure behaviour
+
+Already committed archive blocks remain in LittleFS across a device restart. A partially filled RAM block (up to approximately 10 seconds) may be lost if power is removed before it is committed. A reboot while recording is marked as an interrupted session; acquisition does not automatically restart. Flash write failures and archive overflow are reported through device status and the browser UI. The daily summary ring overwrites the oldest daily summary once all of its slots are occupied, incrementing an overflow counter.
+
+The device uses a 32-bit elapsed-millisecond clock field; a single uninterrupted session exceeding approximately 49.7 days would wrap that field. Recording sessions are expected to be far shorter.
+
+## Validation status
+
+The browser/firmware contracts, archive framing, CRC handling, phone-side de-duplication and retention logic are covered by automated tests. The `OfflineArchive.h` header was compiled with strict host-compiler warnings against local Arduino/LittleFS/Preferences shims and exercised through synthetic compaction; the `.ino` sketch has not been compiled against the official Arduino-ESP32 core. No board upload, long-duration capture, physical BLE disconnect/reconnect, controlled power-loss test, flash-wear test or sustained throughput test has been completed. These remain required hardware validation tasks.

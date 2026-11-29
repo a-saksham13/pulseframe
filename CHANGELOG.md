@@ -1,5 +1,49 @@
 # Changelog
 
+## 4.2.0 — 2026-11-29
+
+### Archive correctness and storage lifecycle
+- Carried the exact original 25 Hz IMU sample count in the waveform-tier archive header while retaining approximately 5 Hz IMU waveform samples in the medium tier.
+- Propagated original IMU coverage through minute/hour/day summaries; RMS values remain calculated from the retained waveform samples and are combined using represented sample counts as duration weights.
+- Added a guard for the 10-second block's maximum of 250 IMU samples so the count fits the BLE archive header field.
+- Changed phone-side long-term summary cleanup to fold minute, hourly and daily signal summaries into daily aggregates after 365 days.
+- Made session aggregate updates and deletion of their source summary chunks one IndexedDB transaction, removing the unbounded per-summary deduplication-key array.
+- Detected summary records that overlap already-imported waveform/summary coverage; their uncovered coverage is retained, but their inseparable whole-record optical/motion statistics are not counted again in long-term daily aggregates.
+- Added regression tests for exact original IMU sample propagation, overlap-safe summary import and bounded phone-side signal-summary roll-up.
+
+### Validation
+- Re-ran the full Node.js regression suite.
+- Compiled the actual `OfflineArchive.h` against local host shims with `-Wall -Wextra -Werror` and exercised 211 ten-second blocks through raw-to-medium-to-minute compaction, verifying that 1,500 original IMU samples are preserved in the minute record.
+- Official Arduino-ESP32 build, board flashing, live BLE reconnect, and physical power-interruption tests remain outstanding.
+
+## 4.1.0 — 2026-11-29
+
+### ESP32 offline archive
+- Added a dedicated LittleFS-backed archive using the sketch-local 4 MB XIAO ESP32-C3 partition table.
+- Added fixed-capacity raw, medium, minute, hour and day rings with progressive compaction when each tier fills.
+- Retained the newest waveform data at 100 Hz PPG / 25 Hz IMU, compacted older waveform data to 25 Hz PPG / approximately 5 Hz IMU, and aggregated older data into optical distribution and motion-intensity summaries.
+- Added CRC-protected archive records and commit-before-source-invalidation compaction.
+- Added BLE archive GET_NEXT, fragmented record, CRC/END, EMPTY, ERROR and explicit ACK-after-phone-commit protocol with a matching device confirmation frame.
+- Pinned in-flight device records against compaction and separated the BLE transmit buffer from the active capture buffer.
+- Added a durable staging slot for daily-summary replacement and boot-time completion after an interrupted compaction.
+- Added reconnect recovery, phone-side device-block deduplication and coverage-aware handling of overlapping coarser summaries.
+- Added status reporting for device capture, interrupted sessions, flash-write failure and archive overflow.
+
+### Phone application and local data
+- Added archive record decoding and import; session metadata and each archive chunk are committed atomically to IndexedDB before the firmware record is acknowledged.
+- Added phone-side retention of raw/compact waveform records and daily metric/signal roll-ups, preserving derived summaries as older source chunks expire.
+- Updated JSON backup schema to v3 while retaining import compatibility for v1, v2 and legacy backups.
+
+### Documentation and validation
+- Documented the partition layout, flash tier capacities, archive payloads and BLE protocol.
+- Added automated tests for archive framing, CRC validation, exact sample-count propagation, duplicate import and summary overlap.
+- Performed C++ syntax checking against local API stubs; this is not a full Arduino toolchain build or physical device validation.
+
+### Known validation limits
+- The firmware has not yet been built with the official Arduino-ESP32 toolchain, flashed to the board, or tested under physical BLE disconnect/reconnect and controlled power-loss conditions.
+- A power loss can discard the current uncommitted RAM block (up to approximately 10 seconds); committed flash records are retained for recovery.
+- The daily summary tier is finite. When full, it replaces the oldest unpinned daily bucket using a staging slot and increments the overflow counter. Daily buckets are session-relative rather than calendar-aligned.
+
 ## 4.0.0 — 2026-11-29
 
 ### Application
@@ -21,14 +65,10 @@
 - Added a Node.js CI workflow and refreshed the public README with aggregate experimental plots.
 - Excluded individual raw physiological recordings and per-recording private analysis outputs from the public release.
 
-### Explicitly not implemented
-- ESP32 offline flash logging, BLE replay and phone acknowledgement are not part of this release. The firmware continues to stop streaming on BLE disconnect; see `docs/research/DATA_MANAGEMENT.md`.
-- No Arduino build or new physical-device acceptance test is claimed.
-
 ## M3.0.4 processing baseline
 
 - Updated five-second stationary calibration gate using acceleration/gyro p90 and block-to-block MAD.
-- Retained the M3.0.3 firmware and BLE protocol without packet or UUID changes.
+- Retained the M3.0.3 live PPG/IMU packet formats and deferred timestamp association.
 - Replayed four short nose-mounted motion sessions through the JavaScript motion processor.
 
 ## M3.0.3 firmware and BLE

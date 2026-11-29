@@ -1,5 +1,5 @@
 const DB_NAME = 'PulseFrameDB';
-const DB_VERSION = 2;
+const DB_VERSION = 4;
 
 let dbPromise;
 
@@ -18,6 +18,12 @@ export function openDatabase() {
           autoIncrement: true
         });
         sessions.createIndex('startedAt', 'startedAt', { unique: false });
+        sessions.createIndex('deviceSessionId', 'deviceSessionId', { unique: true });
+      } else {
+        const sessions = request.transaction.objectStore('sessions');
+        if (!sessions.indexNames.contains('deviceSessionId')) {
+          sessions.createIndex('deviceSessionId', 'deviceSessionId', { unique: true });
+        }
       }
 
       if (!db.objectStoreNames.contains('chunks')) {
@@ -26,6 +32,12 @@ export function openDatabase() {
           autoIncrement: true
         });
         chunks.createIndex('sessionId', 'sessionId', { unique: false });
+        chunks.createIndex('deviceBlockKey', 'deviceBlockKey', { unique: true });
+      } else {
+        const chunks = request.transaction.objectStore('chunks');
+        if (!chunks.indexNames.contains('deviceBlockKey')) {
+          chunks.createIndex('deviceBlockKey', 'deviceBlockKey', { unique: true });
+        }
       }
     };
 
@@ -63,6 +75,22 @@ export async function updateSession(session) {
   });
 }
 
+/** Persist a session aggregate and remove the source chunks in one transaction.
+ * If the browser closes or the transaction aborts, neither side is committed. */
+export async function updateSessionAndDeleteChunks(session, chunkIds) {
+  const db = await openDatabase();
+  const ids = [...new Set((chunkIds || []).map(Number).filter(Number.isFinite))];
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(['sessions', 'chunks'], 'readwrite');
+    tx.objectStore('sessions').put(session);
+    const chunks = tx.objectStore('chunks');
+    for (const id of ids) chunks.delete(id);
+    tx.oncomplete = () => resolve(ids.length);
+    tx.onerror = () => reject(tx.error || new Error('Session roll-up and chunk cleanup failed'));
+    tx.onabort = () => reject(tx.error || new Error('Session roll-up and chunk cleanup were interrupted'));
+  });
+}
+
 export async function addChunk(chunk) {
   const db = await openDatabase();
   return new Promise((resolve, reject) => {
@@ -71,6 +99,75 @@ export async function addChunk(chunk) {
     request.onsuccess = () => resolve(request.result);
     request.onerror = () => reject(request.error);
     tx.onabort = () => reject(tx.error || new Error('Raw samples could not be saved'));
+  });
+}
+
+/** Find a session created by this physical ESP32, including after a page reload. */
+export async function findSessionByDeviceSessionId(deviceSessionId) {
+  if (!Number.isFinite(Number(deviceSessionId))) return null;
+  const db = await openDatabase();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction('sessions', 'readonly');
+    const request = tx.objectStore('sessions').index('deviceSessionId').get(Number(deviceSessionId));
+    request.onsuccess = () => resolve(request.result || null);
+    request.onerror = () => reject(request.error);
+  });
+}
+
+/**
+ * Atomically stores an ESP32 archive block and updates its parent session.
+ * The unique block key makes retransmission after a lost ACK idempotent.
+ */
+export async function commitDeviceArchiveRecord(sessionSnapshot, chunk) {
+  const db = await openDatabase();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(['sessions', 'chunks'], 'readwrite');
+    const sessions = tx.objectStore('sessions');
+    const chunks = tx.objectStore('chunks');
+    let result = { duplicate: false, sessionId: null };
+    const duplicateRequest = chunks.index('deviceBlockKey').getKey(chunk.deviceBlockKey);
+    duplicateRequest.onsuccess = () => {
+      if (duplicateRequest.result !== undefined) {
+        // A previous phone commit may have succeeded while its BLE ACK was
+        // lost. Resolve the owning session before allowing the device retry.
+        const lookupExisting = sessions.index('deviceSessionId').get(Number(sessionSnapshot.deviceSessionId));
+        lookupExisting.onsuccess = () => {
+          result = {
+            duplicate: true,
+            sessionId: Number(lookupExisting.result?.id || chunk.sessionId || sessionSnapshot.id) || null
+          };
+        };
+        return;
+      }
+      const lookup = sessions.index('deviceSessionId').get(Number(sessionSnapshot.deviceSessionId));
+      lookup.onsuccess = () => {
+        const existing = lookup.result || null;
+        const merged = existing
+          ? { ...existing, ...sessionSnapshot, id: existing.id }
+          : { ...sessionSnapshot };
+        const saveSession = existing ? sessions.put(merged) : sessions.add(merged);
+        saveSession.onsuccess = () => {
+          const sessionId = Number(saveSession.result);
+          chunk.sessionId = sessionId;
+          chunks.add(chunk);
+          result = { duplicate: false, sessionId };
+        };
+      };
+    };
+    tx.oncomplete = () => resolve(result);
+    tx.onerror = () => reject(tx.error || new Error('Offline archive block could not be committed'));
+    tx.onabort = () => reject(tx.error || new Error('Offline archive commit was interrupted'));
+  });
+}
+
+export async function deleteChunk(chunkId) {
+  const db = await openDatabase();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction('chunks', 'readwrite');
+    tx.objectStore('chunks').delete(Number(chunkId));
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+    tx.onabort = () => reject(tx.error || new Error('Chunk deletion was interrupted'));
   });
 }
 

@@ -1,4 +1,4 @@
-const CACHE_NAME = 'pulseframe-static-v15-app-4-0-0-final';
+const CACHE_NAME = 'pulseframe-static-v17-app-4-2-0-tiered-archive';
 const STATIC_ASSETS = [
   './',
   './index.html',
@@ -13,6 +13,8 @@ const STATIC_ASSETS = [
   './js/motion.js',
   './js/charts.js',
   './js/data-management.js',
+  './js/offline-archive.js',
+  './js/archive-import.js',
   './assets/pulseframe.svg',
   './assets/pulseframe-192.png',
   './assets/pulseframe-512.png'

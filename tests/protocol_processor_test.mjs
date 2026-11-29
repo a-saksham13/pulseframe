@@ -114,7 +114,8 @@ assert.ok(longRunProcessor.lastRespirationAt > 6000,
 
 // Noisy, non-finite or incompatible-rate inputs should fail safely.
 assert.throws(() => analyzePpgWindow([1, 2, 3], [1, 2, 3], 100), /At least 8 seconds/);
-assert.throws(() => new PpgProcessor(200), /supports 100 Hz only/);
+assert.throws(() => new PpgProcessor(200), /supports 100 Hz live and 25 Hz compact-archive/);
+assert.doesNotThrow(() => new PpgProcessor(25), 'compact archive windows use the supported 25 Hz path');
 assert.throws(() => analyzePpgWindow(new Array(800).fill(NaN), new Array(800).fill(NaN), 100), /non-finite/);
 
 console.log('BLE packet decoder: PASS');

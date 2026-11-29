@@ -1,10 +1,10 @@
 {
   "name": "pulseframe-smart-eyewear",
-  "version": "4.0.0",
+  "version": "4.2.0",
   "private": false,
   "type": "module",
   "description": "PulseFrame smart-eyewear PPG + IMU monitor \u2014 adaptive stationary baseline and deferred shared-clock association",
   "scripts": {
-    "test": "node tests/protocol_processor_test.mjs && node tests/session_validation_test.mjs && node tests/contact_monitor_test.mjs && node tests/imu_motion_test.mjs && node tests/motion_association_test.mjs && node tests/m3_firmware_static_test.mjs && node tests/data_management_test.mjs"
+    "test": "node tests/protocol_processor_test.mjs && node tests/session_validation_test.mjs && node tests/contact_monitor_test.mjs && node tests/imu_motion_test.mjs && node tests/motion_association_test.mjs && node tests/m3_firmware_static_test.mjs && node tests/data_management_test.mjs && node tests/offline_archive_test.mjs && node tests/ble_archive_ack_test.mjs && node tests/archive_import_test.mjs && node tests/offline_archive_capacity_test.mjs && node tests/database_atomic_rollup_test.mjs"
   }
 }

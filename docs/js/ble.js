@@ -1,14 +1,19 @@
+import { ArchiveFrameAssembler } from './offline-archive.js';
+
 export const BLE_UUIDS = Object.freeze({
   service: '9f7a0001-8f2b-4d9a-a3c1-6f5e2a1b0001',
   raw: '9f7a0002-8f2b-4d9a-a3c1-6f5e2a1b0001',
   control: '9f7a0003-8f2b-4d9a-a3c1-6f5e2a1b0001',
   imu: '9f7a0004-8f2b-4d9a-a3c1-6f5e2a1b0001',
   imuStatus: '9f7a0005-8f2b-4d9a-a3c1-6f5e2a1b0001',
-  ppgSync: '9f7a0006-8f2b-4d9a-a3c1-6f5e2a1b0001'
+  ppgSync: '9f7a0006-8f2b-4d9a-a3c1-6f5e2a1b0001',
+  archiveControl: '9f7a0007-8f2b-4d9a-a3c1-6f5e2a1b0001',
+  archiveData: '9f7a0008-8f2b-4d9a-a3c1-6f5e2a1b0001',
+  archiveStatus: '9f7a0009-8f2b-4d9a-a3c1-6f5e2a1b0001'
 });
 
 export class PulseFrameBle {
-  constructor({ onSamples, onImu, onPpgSync, onDisconnect, onStatus }) {
+  constructor({ onSamples, onImu, onPpgSync, onArchiveRecord, onArchiveComplete, onDisconnect, onStatus }) {
     this.device = null;
     this.server = null;
     this.rawCharacteristic = null;
@@ -16,6 +21,18 @@ export class PulseFrameBle {
     this.imuCharacteristic = null;
     this.imuStatusCharacteristic = null;
     this.ppgSyncCharacteristic = null;
+    this.archiveControlCharacteristic = null;
+    this.archiveDataCharacteristic = null;
+    this.archiveStatusCharacteristic = null;
+    this.archiveAssembler = new ArchiveFrameAssembler();
+    this.archiveSyncing = false;
+    this.archiveSyncResolver = null;
+    this.archiveSyncRejecter = null;
+    this.archiveSyncTimeout = null;
+    this.archiveAckTimeout = null;
+    this.pendingArchiveAck = null;
+    this.archiveRecordCount = 0;
+    this.archiveRetryCount = 0;
     this.ppgSyncAvailable = false;
     this.ppgSyncNotificationCount = 0;
     this.lastPpgSync = null;
@@ -27,11 +44,14 @@ export class PulseFrameBle {
     this.onSamples = onSamples;
     this.onImu = onImu;
     this.onPpgSync = onPpgSync;
+    this.onArchiveRecord = onArchiveRecord;
+    this.onArchiveComplete = onArchiveComplete;
     this.onDisconnect = onDisconnect;
     this.onStatus = onStatus;
     this.handlePpgValueChanged = this.handlePpgValueChanged.bind(this);
     this.handleImuValueChanged = this.handleImuValueChanged.bind(this);
     this.handlePpgSyncValueChanged = this.handlePpgSyncValueChanged.bind(this);
+    this.handleArchiveValueChanged = this.handleArchiveValueChanged.bind(this);
     this.handleDisconnected = this.handleDisconnected.bind(this);
   }
 
@@ -104,6 +124,22 @@ export class PulseFrameBle {
       this.onStatus?.('Connected. PPG enabled; IMU characteristic unavailable (PPG-only firmware?).');
     }
 
+    // Offline archive is an additive v4 firmware feature. Older firmware remains
+    // connectable, but cannot recover data captured while the phone was absent.
+    try {
+      this.archiveControlCharacteristic = await service.getCharacteristic(BLE_UUIDS.archiveControl);
+      this.archiveDataCharacteristic = await service.getCharacteristic(BLE_UUIDS.archiveData);
+      this.archiveStatusCharacteristic = await service.getCharacteristic(BLE_UUIDS.archiveStatus);
+      this.archiveDataCharacteristic.addEventListener('characteristicvaluechanged', this.handleArchiveValueChanged);
+      await this.archiveDataCharacteristic.startNotifications();
+      this.onStatus?.('Offline archive ready; checking for saved samples…');
+    } catch (archiveError) {
+      this.archiveControlCharacteristic = null;
+      this.archiveDataCharacteristic = null;
+      this.archiveStatusCharacteristic = null;
+      this.onStatus?.('Connected. This firmware does not expose offline archive recovery.');
+    }
+
     return this.device.name || 'PulseFrame';
   }
 
@@ -152,6 +188,154 @@ export class PulseFrameBle {
     }
   }
 
+  handleArchiveValueChanged(event) {
+    try {
+      this.refreshArchiveSyncTimeout();
+      const decoded = this.archiveAssembler.push(event?.target?.value);
+      if (!decoded || !this.archiveSyncing) return;
+      if (decoded.type === 'ack') {
+        this.resolveArchiveAck(decoded);
+        return;
+      }
+      if (decoded.type === 'error') {
+        this.failArchiveSync(new Error(decoded.message));
+        return;
+      }
+      if (decoded.type === 'empty') {
+        this.archiveSyncing = false;
+        if (this.archiveSyncTimeout) clearTimeout(this.archiveSyncTimeout);
+        this.archiveSyncTimeout = null;
+        this.onArchiveComplete?.({ records: this.archiveRecordCount });
+        this.archiveSyncResolver?.({ supported: true, records: this.archiveRecordCount });
+        this.archiveSyncResolver = null;
+        this.archiveSyncRejecter = null;
+        return;
+      }
+      if (decoded.type === 'record') {
+        const record = decoded.record;
+        if (typeof this.onArchiveRecord !== 'function') {
+          this.failArchiveSync(new Error('Offline archive receiver is not configured; device data has not been acknowledged.'));
+          return;
+        }
+        Promise.resolve(this.onArchiveRecord(record))
+          .then(() => this.writeArchiveAck(record.recordId))
+          .then(() => {
+            this.archiveRecordCount++;
+            this.archiveRetryCount = 0;
+            return this.requestNextArchiveRecord();
+          })
+          .catch(error => this.failArchiveSync(error));
+      }
+    } catch (error) {
+      this.archiveAssembler.reset();
+      if (this.archiveSyncing && this.archiveRetryCount < 3) {
+        this.archiveRetryCount++;
+        this.onStatus?.(`Offline archive packet was incomplete; retry ${this.archiveRetryCount}/3…`);
+        this.requestNextArchiveRecord().catch(failure => this.failArchiveSync(failure));
+      } else {
+        this.failArchiveSync(error);
+      }
+    }
+  }
+
+  refreshArchiveSyncTimeout() {
+    if (!this.archiveSyncing) return;
+    if (this.archiveSyncTimeout) clearTimeout(this.archiveSyncTimeout);
+    this.archiveSyncTimeout = setTimeout(() => {
+      this.failArchiveSync(new Error('Offline archive transfer made no progress for 60 seconds. Reconnect and retry; unacknowledged blocks remain on the glasses.'));
+    }, 60000);
+  }
+
+  resolveArchiveAck(decoded) {
+    const pending = this.pendingArchiveAck;
+    if (!pending) return;
+    if (decoded.recordId !== pending.recordId) {
+      this.rejectArchiveAck(new Error('The glasses confirmed a different archive record ID.'));
+      return;
+    }
+    if (this.archiveAckTimeout) clearTimeout(this.archiveAckTimeout);
+    this.archiveAckTimeout = null;
+    this.pendingArchiveAck = null;
+    if (decoded.success) pending.resolve(true);
+    else pending.reject(new Error('The glasses could not acknowledge the archived record. It remains available for retry.'));
+  }
+
+  rejectArchiveAck(error) {
+    const pending = this.pendingArchiveAck;
+    if (this.archiveAckTimeout) clearTimeout(this.archiveAckTimeout);
+    this.archiveAckTimeout = null;
+    this.pendingArchiveAck = null;
+    pending?.reject(error);
+  }
+
+  failArchiveSync(error) {
+    this.archiveSyncing = false;
+    this.archiveAssembler.reset();
+    if (this.archiveSyncTimeout) clearTimeout(this.archiveSyncTimeout);
+    this.archiveSyncTimeout = null;
+    this.rejectArchiveAck(error);
+    this.archiveSyncRejecter?.(error);
+    this.archiveSyncResolver = null;
+    this.archiveSyncRejecter = null;
+  }
+
+  async readArchiveStatus() {
+    if (!this.archiveStatusCharacteristic) return null;
+    return decodeArchiveStatus(await this.archiveStatusCharacteristic.readValue());
+  }
+
+  async syncOfflineArchive() {
+    if (!this.archiveControlCharacteristic || !this.archiveDataCharacteristic) {
+      return { supported: false, records: 0 };
+    }
+    if (this.archiveSyncing) throw new Error('Offline archive synchronisation is already running.');
+    this.archiveAssembler.reset();
+    this.archiveRecordCount = 0;
+    this.archiveRetryCount = 0;
+    this.archiveSyncing = true;
+    const promise = new Promise((resolve, reject) => {
+      this.archiveSyncResolver = resolve;
+      this.archiveSyncRejecter = reject;
+      this.refreshArchiveSyncTimeout();
+    });
+    try { await this.requestNextArchiveRecord(); }
+    catch (error) { this.failArchiveSync(error); }
+    return promise;
+  }
+
+  async requestNextArchiveRecord() {
+    if (!this.archiveControlCharacteristic) throw new Error('Offline archive is unavailable.');
+    this.refreshArchiveSyncTimeout();
+    await this.writeArchiveCommand(new Uint8Array([0x01]));
+  }
+
+  async writeArchiveAck(recordId) {
+    if (this.pendingArchiveAck) throw new Error('An archive acknowledgement is already pending.');
+    const numericId = Number(recordId);
+    const confirmation = new Promise((resolve, reject) => {
+      this.pendingArchiveAck = { recordId: numericId, resolve, reject };
+      this.archiveAckTimeout = setTimeout(() => {
+        this.rejectArchiveAck(new Error('The glasses did not confirm the archive acknowledgement. The record remains safe to retry.'));
+      }, 10000);
+    });
+    const payload = new Uint8Array(5);
+    payload[0] = 0x02;
+    new DataView(payload.buffer).setUint32(1, numericId, true);
+    try {
+      await this.writeArchiveCommand(payload);
+    } catch (error) {
+      this.rejectArchiveAck(error);
+    }
+    return confirmation;
+  }
+
+  async writeArchiveCommand(payload) {
+    const characteristic = this.archiveControlCharacteristic;
+    if (!characteristic) throw new Error('Offline archive control characteristic is unavailable.');
+    if (characteristic.writeValueWithResponse) await characteristic.writeValueWithResponse(payload);
+    else await characteristic.writeValue(payload);
+  }
+
   getDiagnostics() {
     return {
       imuAvailable: this.imuAvailable,
@@ -172,6 +356,11 @@ export class PulseFrameBle {
     this.imuCharacteristic = null;
     this.imuStatusCharacteristic = null;
     this.ppgSyncCharacteristic = null;
+    this.archiveControlCharacteristic = null;
+    this.archiveDataCharacteristic = null;
+    this.archiveStatusCharacteristic = null;
+    if (this.archiveSyncing) this.failArchiveSync(new Error('Bluetooth disconnected during archive transfer. Unacknowledged data remains on the glasses.'));
+    this.archiveSyncing = false;
     this.ppgSyncAvailable = false;
     this.lastPpgSync = null;
     this.imuAvailable = false;
@@ -180,10 +369,13 @@ export class PulseFrameBle {
     this.onStatus?.('Device disconnected.');
   }
 
-  async startStream() {
+  async startStream(sessionStartedAt = Date.now()) {
     if (!this.controlCharacteristic) throw new Error('Connect to PulseFrame first.');
     this.lastPpgSync = null;
-    await this.writeControl(0x01);
+    const startPayload = new Uint8Array(9);
+    startPayload[0] = 0x01;
+    new DataView(startPayload.buffer).setBigUint64(1, BigInt(Math.max(0, Math.floor(sessionStartedAt))), true);
+    await this.writeControlBytes(startPayload);
 
     // Notifications are preferred. The firmware also stores the sync packet
     // in the readable characteristic so a missed notification can be recovered.
@@ -213,17 +405,38 @@ export class PulseFrameBle {
   }
 
   async writeControl(command) {
-    const payload = new Uint8Array([command]);
-    if (this.controlCharacteristic.writeValueWithResponse) {
-      await this.controlCharacteristic.writeValueWithResponse(payload);
-    } else {
-      await this.controlCharacteristic.writeValue(payload);
-    }
+    return this.writeControlBytes(new Uint8Array([command]));
+  }
+
+  async writeControlBytes(payload) {
+    if (!this.controlCharacteristic) throw new Error('Connect to PulseFrame first.');
+    if (this.controlCharacteristic.writeValueWithResponse) await this.controlCharacteristic.writeValueWithResponse(payload);
+    else await this.controlCharacteristic.writeValue(payload);
   }
 
   async disconnect() {
     if (this.device?.gatt?.connected) this.device.gatt.disconnect();
   }
+}
+
+/** Firmware offline-archive status v1 (32 bytes). */
+export function decodeArchiveStatus(view) {
+  if (!(view instanceof DataView) || view.byteLength < 28) return null;
+  if (view.getUint8(0) !== 0x53 || view.getUint8(1) !== 0x01) return null;
+  const flags = view.getUint8(2);
+  return {
+    recordingActive: Boolean(flags & 0x01),
+    archiveCaptureActive: Boolean(flags & 0x02),
+    previousSessionInterrupted: Boolean(flags & 0x04),
+    imuAvailable: Boolean(flags & 0x08),
+    archiveWriteFailed: Boolean(flags & 0x10),
+    deviceSessionId: view.getUint32(4, true),
+    sessionStartedAt: Number(view.getBigUint64(8, true)),
+    ppgStreamOffsetMs: view.getUint32(16, true),
+    ppgSampleIndex: view.getUint32(20, true),
+    imuSampleCount: view.getUint32(24, true),
+    overflowCount: view.byteLength >= 32 ? view.getUint32(28, true) : 0
+  };
 }
 
 /**
