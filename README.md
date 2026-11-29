@@ -83,16 +83,20 @@ Open `http://localhost:8000` on a supported development browser. This local serv
 
 ## Firmware and BLE protocol
 
-The included firmware and browser application are **v4.2.1**. The browser motion-processing baseline is based on the M3.0.4 evaluation. Firmware v4.2.1 retains the original PPG v1, IMU v1 and stream-sync v1 packet layouts and adds offline archive protocol v1 on three new GATT characteristics.
+The included firmware and browser application are **v4.2.2**. The browser motion-processing baseline is based on the M3.0.4 evaluation. Firmware v4.2.2 retains the original PPG v1, IMU v1 and stream-sync v1 packet layouts and adds offline archive protocol v1 on three new GATT characteristics.
 
-Version 4.2.1 adds notification backpressure handling to the archive sender: the firmware advances a transfer frame only after NimBLE accepts the notification, and retries temporary queue failures. Archive ACK/EMPTY/error responses are likewise retried while connected. During recovery, live readings remain paused until the device has drained its saved backlog; the web UI now reports per-block save and acknowledgement progress.
+Version 4.2.1 added notification backpressure handling to the archive sender: the firmware advances a transfer frame only after NimBLE accepts the notification, and retries temporary queue failures. Archive ACK/EMPTY/error responses are likewise retried while connected. During recovery, live readings remain paused until the device has drained its saved backlog; the web UI reports per-block save and acknowledgement progress. Version 4.2.2 also confirms Stop by polling the device status until both recording and offline-capture flags are clear. The web app does not finalize the session if the device cannot confirm that it has stopped.
+
+### Stop and disconnect behaviour
+
+Stop is confirmed by the device, not inferred from a successful BLE write. The web app polls the device's readable status until both recording and offline-archive capture are inactive for the same session. If the device does not confirm within six seconds, the app keeps the session open and asks the wearer to remain connected and retry. After a successful Stop, disconnecting should be logged as an idle disconnect; disconnecting during an active session should be logged as continued offline recording. See [hardware and firmware notes](docs/research/HARDWARE_AND_FIRMWARE.md) for the expected Serial Monitor messages and failure handling.
 
 The BLE contract is described in [BLE protocol v1](docs/protocol/ble-protocol-v1.md). It defines:
 
 - PPG notifications containing one or two sample pairs, 18-bit RED and IR values and a monotonically increasing sample index.
 - One IMU sample per 20-byte notification, timestamped in milliseconds from the ESP32 stream-start clock.
 - An 8-byte PPG stream-sync notification that relates the first actual PPG FIFO sample to the IMU elapsed-time clock.
-- One-byte START (`0x01`) and STOP (`0x02`) commands.
+- One-byte START (`0x01`) and STOP (`0x02`) commands. Stop is confirmed by read-back of the device recording and offline-capture state before the phone session is finalized.
 - Offline archive GET_NEXT and record-ID ACK commands, fragmented record frames and a 32-byte device status record. The phone ACKs only after its IndexedDB transaction has completed.
 
 To build the firmware, open `firmware/PulseFrame_ESP32C3/PulseFrame_ESP32C3.ino` in Arduino IDE with the adjacent `partitions.csv` present. The custom layout reserves 1.75 MiB for the app and 2.125 MiB for the LittleFS archive, so the actual Arduino binary must fit the app partition. Install the libraries listed in [hardware and firmware notes](docs/research/HARDWARE_AND_FIRMWARE.md): SparkFun MAX3010x, NimBLE-Arduino 2.x, Adafruit MPU6050, Adafruit Unified Sensor and Adafruit BusIO.

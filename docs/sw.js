@@ -1,4 +1,4 @@
-const CACHE_NAME = 'pulseframe-static-v18-app-4-2-1-archive-backpressure';
+const CACHE_NAME = 'pulseframe-static-v19-app-4-2-2-stop-confirmation';
 const STATIC_ASSETS = [
   './',
   './index.html',

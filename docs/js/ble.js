@@ -405,9 +405,60 @@ export class PulseFrameBle {
     return !this.ppgSyncAvailable || Boolean(this.lastPpgSync);
   }
 
-  async stopStream() {
-    if (!this.controlCharacteristic) return;
-    await this.writeControl(0x02);
+  async stopStream({ timeoutMs = 6000, pollIntervalMs = 100 } = {}) {
+    if (!this.controlCharacteristic) throw new Error('Connect to PulseFrame before stopping a recording.');
+    if (!this.archiveStatusCharacteristic) {
+      throw new Error('This firmware cannot confirm its recording state. Update the glasses firmware before stopping so the app can verify that capture has ended.');
+    }
+
+    const before = await this.readArchiveStatus();
+    if (!before) throw new Error('The glasses did not return a valid recording-status packet before Stop.');
+    const expectedSessionId = Number(before.deviceSessionId) || 0;
+
+    // A GATT write response confirms receipt of the command, not completion of
+    // the sensor/FIFO/file-system shutdown. Poll the read-only device status and
+    // close the browser session only after both capture flags have cleared.
+    let commandWriteError = null;
+    try {
+      await this.writeControl(0x02);
+    } catch (error) {
+      // A write response can fail after the peripheral has already received
+      // the command. Continue reading status; only device state determines
+      // whether Stop completed.
+      commandWriteError = error;
+    }
+
+    const deadline = performance.now() + timeoutMs;
+    let latest = before;
+    let lastReadError = null;
+    let postCommandStatusRead = false;
+    while (performance.now() < deadline) {
+      try {
+        latest = await this.readArchiveStatus();
+        postCommandStatusRead = true;
+        lastReadError = null;
+        if (!latest) throw new Error('The glasses returned an invalid recording-status packet.');
+        if (expectedSessionId > 0 && Number(latest.deviceSessionId) !== expectedSessionId) {
+          throw new Error('The device session changed while Stop was being confirmed. Do not disconnect; check the active recording.');
+        }
+        if (!latest.recordingActive && !latest.archiveCaptureActive) return latest;
+      } catch (error) {
+        // A transient GATT read error should not immediately turn a successful
+        // Stop into a false failure. Retain the most recent read error and retry.
+        lastReadError = error;
+        if (/device session changed/.test(error.message)) throw error;
+      }
+      await new Promise(resolve => setTimeout(resolve, pollIntervalMs));
+    }
+
+    if (!postCommandStatusRead && lastReadError) {
+      throw new Error(`Stop was sent, but the glasses' stopped state could not be verified because status reads failed: ${lastReadError.message}`);
+    }
+    const stateText = latest?.recordingActive
+      ? 'the glasses still report recording active'
+      : 'the glasses still report offline capture active';
+    const writeDetail = commandWriteError ? ` The Stop write also reported: ${commandWriteError.message}.` : '';
+    throw new Error(`Stop was not confirmed within ${timeoutMs / 1000} seconds: ${stateText}.${writeDetail} Keep the glasses connected and retry Stop; the phone session has not been finalized.`);
   }
 
   async writeControl(command) {

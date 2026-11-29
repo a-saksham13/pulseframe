@@ -13,7 +13,7 @@ const archiveJs = await readFile(new URL('../docs/js/offline-archive.js', import
 const partitions = await readFile(new URL('../firmware/PulseFrame_ESP32C3/partitions.csv', import.meta.url), 'utf8');
 
 // Shared I2C bus and expected sensor addresses.
-assert.match(firmware, /PulseFrame v4\.2\.1 starting\.\.\./);
+assert.match(firmware, /PulseFrame v4\.2\.2 starting\.\.\./);
 assert.match(firmware, /Wire\.begin\(PIN_SDA, PIN_SCL\)/);
 assert.match(firmware, /static constexpr int PIN_SDA = D4/);
 assert.match(firmware, /static constexpr int PIN_SCL = D5/);
@@ -111,6 +111,14 @@ assert.match(firmware, /uint8_t ackFrame\[7\] = \{0xA7, 0x06\}/);
 assert.match(firmware, /0xA7, 0x05, 0x01/);
 assert.match(firmware, /archiveCapture = false;[\s\S]*?streaming = true;/);
 assert.doesNotMatch(firmware, /beginStreaming\(\);\s*beginStreaming\(\);/);
-assert.match(firmware, /static void endStreaming\(\)[\s\S]*?drainPpgFifo\(true\);[\s\S]*?sendPpgPacket\(\);[\s\S]*?streaming = false/);
+assert.match(firmware, /static void endStreaming\(\)[\s\S]*?drainPpgFifo\(true\);[\s\S]*?sendPpgPacket\(\);[\s\S]*?flushOfflineRawBlock\(\);[\s\S]*?recordingActive = false;[\s\S]*?updateArchiveStatus\(\);/);
+assert.match(firmware, /if \(recordingActive\)[\s\S]*?active session .* continues recording to offline archive[\s\S]*?else[\s\S]*?device idle, no active recording/);
+assert.match(firmware, /STOP command received; no active capture was running/);
+assert.match(ble, /async stopStream\(\{ timeoutMs = 6000, pollIntervalMs = 100 \} = \{\}\)/);
+assert.match(ble, /if \(!latest\.recordingActive && !latest\.archiveCaptureActive\) return latest/);
+assert.match(app, /stopStatus = await state\.ble\.stopStream\(\)/);
+assert.match(app, /Stop has not been confirmed by the glasses/);
+assert.match(app, /deviceStopConfirmed = true/);
+assert.match(app, /deviceArchiveWriteFailed/);
 
-console.log('PulseFrame v4.2.1 firmware/BLE/app static contract checks: PASS');
+console.log('PulseFrame v4.2.2 firmware/BLE/app static contract checks: PASS');

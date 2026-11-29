@@ -21,7 +21,7 @@ const PERSIST_CHUNK_SIZE = 250;
 const IMU_FUTURE_WAIT_MS = 22;
 const IMU_ASSOCIATION_TIMEOUT_MS = 250;
 const MAX_PPG_IMU_ASSOCIATION_MS = 65;
-const APP_VERSION = '4.2.1';
+const APP_VERSION = '4.2.2';
 const RAW_RETENTION_KEY = 'pulseframe.rawRetentionDays';
 
 const $ = id => document.getElementById(id);
@@ -29,6 +29,7 @@ const state = {
   ble: null,
   connected: false,
   recording: false,
+  stopInProgress: false,
   activeSession: null,
   sessionStartWallTime: 0,
   ppgStreamOffsetMs: null,
@@ -92,7 +93,7 @@ function updateConnectionUi(connected, deviceName = 'PulseFrame') {
   $('connectButton').disabled = connected;
   $('disconnectButton').disabled = !connected;
   $('startButton').disabled = !connected || state.recording;
-  $('stopButton').disabled = !state.recording || !connected;
+  $('stopButton').disabled = !state.recording || !connected || state.stopInProgress || state.archiveSyncInProgress;
   if (!connected) {
     setText('streamStatus', 'Waiting for device');
     setText('imuAvailabilityFoot', 'Connect PulseFrame to check the MPU6050');
@@ -101,7 +102,8 @@ function updateConnectionUi(connected, deviceName = 'PulseFrame') {
 
 function updateRecordingUi() {
   $('startButton').disabled = !state.connected || state.recording;
-  $('stopButton').disabled = !state.recording || !state.connected;
+  $('stopButton').disabled = !state.recording || !state.connected || state.stopInProgress || state.archiveSyncInProgress;
+  $('stopButton').textContent = state.stopInProgress ? 'Stopping…' : (state.archiveSyncInProgress ? 'Syncing…' : 'Stop');
   $('recordingBadge').textContent = state.recording ? 'MONITORING' : 'READY';
   $('recordingBadge').classList.toggle('recording', state.recording);
   const streamLabel = state.ble?.imuAvailable ? 'PulseFrame connected' : 'Movement sensing unavailable';
@@ -931,6 +933,7 @@ async function connectDevice() {
   let archiveSyncSucceeded = !state.ble.archiveControlCharacteristic;
   if (state.ble.archiveControlCharacteristic) {
     state.archiveSyncInProgress = true;
+    updateRecordingUi();
     setText('recordingNote', 'Synchronising saved data from your glasses…');
     try {
       const result = await state.ble.syncOfflineArchive();
@@ -1092,7 +1095,7 @@ async function startRecording() {
     spo2InvalidSamples: 0,
     signalEvents: [],
     metrics: [],
-    firmware: 'PulseFrame ESP32-C3 BLE firmware v4.2.1 (PPG/IMU + shared clock + tiered offline archive v1)',
+    firmware: 'PulseFrame ESP32-C3 BLE firmware v4.2.2 (confirmed Stop + PPG/IMU + tiered offline archive v1)',
     processing: 'PulseFrame PPG pipeline with optical quality gating, exploratory respiratory estimation, session-adaptive motion calibration and coarse shared-clock PPG/IMU association',
     appVersion: APP_VERSION
   };
@@ -1155,7 +1158,7 @@ async function startRecording() {
         session.deviceSessionId = Number(deviceStatus.deviceSessionId);
         session.startedAt = Number(deviceStatus.sessionStartedAt) || session.startedAt;
         session.lastPpgSampleIndex = Number(deviceStatus.ppgSampleIndex) || 0;
-        session.deviceCaptureVersion = 'PulseFrame firmware v4.2.1; tiered offline archive v1';
+        session.deviceCaptureVersion = 'PulseFrame firmware v4.2.2; confirmed Stop; tiered offline archive v1';
         state.sessionStartWallTime = session.startedAt;
         await updateSession(session);
       }
@@ -1185,15 +1188,37 @@ async function startRecording() {
 
 async function finishRecording(status = 'completed', sendStop = true) {
   if (!state.activeSession) return;
-  if (sendStop && state.ble) {
-    try { await state.ble.stopStream(); } catch (error) { console.warn('BLE stop command failed:', error); }
-    // Give the final partial BLE packet time to arrive.
+  let stopStatus = null;
+  if (sendStop) {
+    if (!state.ble || !state.connected) {
+      throw new Error('The glasses are not connected. Reconnect before stopping so the device can confirm that recording has ended.');
+    }
+    if (state.stopInProgress) return;
+    state.stopInProgress = true;
+    updateRecordingUi();
+    setText('recordingNote', 'Sending Stop to the glasses and waiting for device confirmation…');
+    try {
+      stopStatus = await state.ble.stopStream();
+      state.archiveDeviceStatus = stopStatus;
+      state.activeSession.deviceStopConfirmed = true;
+      state.activeSession.deviceStopConfirmedAt = Date.now();
+      state.activeSession.deviceArchiveWriteFailed = Boolean(stopStatus.archiveWriteFailed);
+    } catch (error) {
+      state.stopInProgress = false;
+      updateRecordingUi();
+      setText('recordingNote', 'Stop has not been confirmed by the glasses. Monitoring remains open; keep the connection active and retry Stop.');
+      throw error;
+    }
+    // Give the final PPG/IMU notification callbacks a moment to drain after
+    // the firmware has confirmed that both capture flags are clear.
     await new Promise(resolve => setTimeout(resolve, 250));
   }
 
   let archiveSyncFailed = false;
   if (state.connected && state.ble?.archiveControlCharacteristic) {
     state.archiveSyncInProgress = true;
+    state.stopInProgress = false;
+    updateRecordingUi();
     try {
       const result = await state.ble.syncOfflineArchive();
       state.lastArchiveSyncRecords = Number(result?.records) || state.lastArchiveSyncRecords;
@@ -1208,6 +1233,9 @@ async function finishRecording(status = 'completed', sendStop = true) {
       state.archiveDeviceStatus = statusSnapshot || state.archiveDeviceStatus;
       await drainQueuedLivePackets(statusSnapshot || state.archiveDeviceStatus);
     }
+  } else if (sendStop) {
+    state.stopInProgress = false;
+    updateRecordingUi();
   }
 
   if (state.ble?.ppgSyncAvailable && !state.ppgSyncReceived) {
@@ -1228,6 +1256,7 @@ async function finishRecording(status = 'completed', sendStop = true) {
   // available association and mark samples outside tolerance as unmatched.
   flushPendingPpgMotionAssociations(true);
   state.recording = false;
+  state.stopInProgress = false;
   if (durationTimer) window.clearInterval(durationTimer);
   durationTimer = null;
   updateRecordingUi();
@@ -1241,6 +1270,23 @@ async function finishRecording(status = 'completed', sendStop = true) {
   session.rawDataStorageStatus = state.rawChunksFailed > 0
     ? classifyRawStorageStatus(session.rawChunksSaved, session.rawChunksFailed)
     : (session.rawChunksSaved > 0 || Number(session.archiveRecordCount) > 0 ? 'saved' : 'no_samples');
+  const deviceArchiveWriteFailed = Boolean(
+    stopStatus?.archiveWriteFailed || state.archiveDeviceStatus?.archiveWriteFailed
+  );
+  if (deviceArchiveWriteFailed) {
+    session.deviceArchiveWriteFailed = true;
+    session.rawDataStorageStatus = session.rawChunksSaved > 0 || (session.archiveCoverage || []).length > 0
+      ? 'partial'
+      : 'not_saved';
+    session.rawDataLossReason = 'The glasses reported that an offline archive block could not be committed to flash.';
+  }
+  if (sendStop) {
+    session.deviceStopConfirmed = true;
+    session.deviceStopConfirmedAt = session.deviceStopConfirmedAt || Date.now();
+  } else if (state.archiveDeviceStatus && !state.archiveDeviceStatus.recordingActive && !state.archiveDeviceStatus.archiveCaptureActive) {
+    session.deviceStopConfirmed = true;
+    session.deviceStopConfirmedAt = session.deviceStopConfirmedAt || Date.now();
+  }
   session.rawSampleDataAvailable = session.rawChunksSaved > 0 || (session.archiveCoverage || []).length > 0;
   const lastSampleIndex = state.lastExpectedIndex === null ? null : state.lastExpectedIndex - 1;
   if (state.activeContactEvent) closeActiveContactEvent(lastSampleIndex);
@@ -1294,9 +1340,11 @@ async function finishRecording(status = 'completed', sendStop = true) {
   state.lastMotionMetric = null;
   state.motionHistory = [];
   updateMotionUi(null, state.connected);
-  setText('recordingNote', archiveSyncFailed
-    ? 'Monitoring stopped, but some glasses-side data still needs to sync. Reconnect PulseFrame and retry before clearing the device archive.'
-    : (status === 'completed' ? 'Session saved on this phone.' : 'Session ended early. The data received so far was saved.'));
+  const completionNotes = [];
+  if (archiveSyncFailed) completionNotes.push('Monitoring stopped, but some glasses-side data still needs to sync. Reconnect PulseFrame and retry before clearing the device archive.');
+  if (deviceArchiveWriteFailed) completionNotes.push('The glasses reported an offline flash-write failure; this session may be incomplete.');
+  if (!completionNotes.length) completionNotes.push(status === 'completed' ? 'Session saved on this phone. The glasses confirmed that recording stopped.' : 'Session ended early. The device is no longer recording; data received so far was saved.');
+  setText('recordingNote', completionNotes.join(' '));
   setText('streamStatus', state.connected ? 'Connected · idle' : 'Device disconnected');
   await pruneExpiredRawData().catch(error => console.warn('Raw sample retention cleanup failed:', error));
   await renderHistory();
@@ -1351,7 +1399,8 @@ async function renderHistory() {
     const rawText = session.rawDataPrunedAt ? ' · detailed samples expired'
       : session.rawDataStorageStatus === 'partial' ? ' · raw data partially saved'
       : session.rawDataStorageStatus === 'not_saved' ? ' · raw data not saved' : '';
-    meta.textContent = `${coverageText}${rawText}`;
+    const deviceWarning = session.deviceArchiveWriteFailed ? ' · glasses flash-write failure' : '';
+    meta.textContent = `${coverageText}${rawText}${deviceWarning}`;
     right.append(value, meta);
     button.append(left, right);
     button.addEventListener('click', () => openSessionDetail(session.id));
@@ -1397,7 +1446,11 @@ async function openSessionDetail(sessionId) {
           : 'Original sensor samples are available in this browser until the selected retention period ends.';
   const compactedNote = (session.dailyAggregates?.length || session.dailySignalAggregates?.length)
     ? ' Older history is represented by daily aggregates, not individual sensor samples.' : '';
-  $('detailContext').textContent = rawStatus + compactedNote;
+  const deviceWriteWarning = session.deviceArchiveWriteFailed
+    ? ' The glasses reported an offline flash-write failure, so some device-side samples may be missing.' : '';
+  const stopConfirmationNote = session.deviceStopConfirmed
+    ? ' The glasses confirmed that capture had stopped.' : '';
+  $('detailContext').textContent = rawStatus + compactedNote + deviceWriteWarning + stopConfirmationNote;
 
   const movement = session.motionSummary?.stateCounts || {};
   const dominantMovement = Object.entries(movement).sort((a, b) => b[1] - a[1])[0]?.[0];
@@ -1785,7 +1838,7 @@ async function initialize() {
   });
 
   $('stopButton').addEventListener('click', async () => {
-    try { await finishRecording('completed', true); }
+    try { await finishRecording('completed', true); setError(''); }
     catch (error) { setError(error.message || String(error)); }
   });
 

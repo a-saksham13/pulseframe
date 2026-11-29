@@ -1,7 +1,7 @@
 cff-version: 1.2.0
 message: "If you use PulseFrame in research or teaching, please cite the repository and specify the release you used."
 title: "PulseFrame: Smart-Eyewear PPG and Motion Monitoring"
-version: 4.2.1
+version: 4.2.2
 date-released: 2026-11-29
 abstract: "A local-first smart-eyewear prototype for experimental PPG, motion sensing, signal-quality research and bounded offline data recovery."
 type: software

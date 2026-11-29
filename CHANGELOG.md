@@ -1,5 +1,13 @@
 # Changelog
 
+## 4.2.2 — 2026-11-30
+- Made Stop a device-confirmed operation. The browser sends the Stop command, then polls the existing 32-byte archive-status characteristic until both `recordingActive` and `archiveCaptureActive` are false for the same device session ID.
+- The browser no longer swallows Stop-command errors or finalizes the local session when Stop cannot be confirmed. It keeps the session open, leaves Stop retryable, and gives the wearer an explicit instruction to remain connected.
+- Reports a glasses-side flash-write failure at Stop as partial/not-saved raw data instead of implying that the full session was safely archived.
+- Corrected the firmware disconnect log: it now distinguishes an active session continuing into the offline archive from an idle device with no active recording.
+- Stop now reports whether its final offline block was committed, whether Preferences persisted the inactive flag, and refreshes readable device status after capture flags are cleared.
+- Added automated tests for successful Stop confirmation, timeouts, missing status support and device-session changes. No BLE UUIDs or packet layouts changed.
+
 ## 4.2.1 — 2026-11-29
 - Fixed archive notification backpressure handling. The firmware now checks the return value from NimBLE `notify()` and retries the same BEGIN/DATA/END frame when the stack cannot queue it, instead of advancing and leaving a hole in the browser's record assembly.
 - Queues and retries ACK, EMPTY and archive-error response notifications when the BLE stack is temporarily unable to accept them; stale pending control responses are discarded on disconnect so they cannot leak into a later GATT session.

@@ -23,7 +23,7 @@ Use a shared 3.3 V supply and common ground. The expected device addresses are M
 
 | Parameter | Value |
 |---|---|
-| Firmware version | 4.2.1 |
+| Firmware version | 4.2.2 |
 | PPG sensor | MAX30102, RED + IR |
 | PPG sample rate | 100 Hz nominal |
 | IMU | MPU6050 |
@@ -60,6 +60,14 @@ The archive is progressively compacted when tiers fill:
 - Older summary tiers: minute, hour and day buckets of optical distribution statistics and motion RMS values.
 
 See [data management](DATA_MANAGEMENT.md) and [BLE protocol](../protocol/ble-protocol-v1.md) for tier capacities, archive framing, commit/ACK sequence and limitations. Summary tiers do not preserve pulse waveform morphology and do not produce HR, SpO₂ or respiration values.
+
+## Stop confirmation and disconnect behaviour
+
+The browser's Stop action writes control command `0x02`, then polls the 32-byte archive-status characteristic for up to six seconds. A session is finalized on the phone only after the same device session reports both `recordingActive = false` and `archiveCaptureActive = false`. A successful GATT write response alone is not treated as proof that sensor capture and the final block flush have completed.
+
+If the device does not confirm the stopped state, the app keeps the session open and leaves Stop available for retry. Keep BLE connected while retrying; do not power off the board or assume the recording has stopped. On a successful Stop, Serial Monitor prints `Capture stopped: ...`. Disconnecting afterward should print `device idle, no active recording`. Disconnecting before Stop while a session is active should instead report that the active session continues recording to the offline archive.
+
+If the final offline block cannot be committed, the device still stops acquisition but sets the archive-write-failure status flag and prints an explicit error. The phone marks the session's raw data as partial or unavailable rather than treating that stop as a fully saved recording.
 
 ## Restart and failure behaviour
 

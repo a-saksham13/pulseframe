@@ -1,15 +1,11 @@
-
-name: Deploy PulseFrame websites to GitHub Pages
+name: Deploy PulseFrame website to GitHub Pages
 
 on:
   push:
-    branches:
-      - main
-      - experimental-development
+    branches: [main]
     paths:
       - 'docs/**'
       - '.github/workflows/pages.yml'
-
   workflow_dispatch:
 
 permissions:
@@ -18,57 +14,24 @@ permissions:
   id-token: write
 
 concurrency:
-  group: pages
-  cancel-in-progress: false
+  group: 'pages'
+  cancel-in-progress: true
 
 jobs:
   deploy:
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
-
     runs-on: ubuntu-latest
-
     steps:
-      # Checkout main branch
-      - name: Checkout main
+      - name: Checkout
         uses: actions/checkout@v4
-        with:
-          ref: main
-          path: main-version
-
-      # Checkout experimental-development branch
-      - name: Checkout experimental version
-        uses: actions/checkout@v4
-        with:
-          ref: experimental-development
-          path: experimental-version
-
-      # Combine both website versions
-      - name: Prepare website
-        run: |
-          mkdir -p _site/archive
-
-          # Main website
-          rsync -a main-version/docs/ _site/
-
-          # Experimental website
-          rsync -a experimental-version/docs/ _site/archive/
-
-          # Disable Jekyll processing
-          touch _site/.nojekyll
-
-      # Configure GitHub Pages
       - name: Configure Pages
         uses: actions/configure-pages@v5
-
-      # Upload combined website
       - name: Upload website artifact
-        uses: actions/upload-pages-artifact@v4
+        uses: actions/upload-pages-artifact@v3
         with:
-          path: _site
-
-      # Deploy both websites
+          path: './docs'
       - name: Deploy to GitHub Pages
         id: deployment
         uses: actions/deploy-pages@v4

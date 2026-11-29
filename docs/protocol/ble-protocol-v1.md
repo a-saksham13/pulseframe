@@ -1,6 +1,6 @@
 # PulseFrame BLE protocol — stream v1 and offline archive v1
 
-The live PPG, IMU and PPG stream-sync formats retain their version-1 layouts. Firmware v4.2.1 adds an offline archive control/data/status characteristic group. Archive records are transferred in small notifications, checksummed by CRC32, and retained by the device until the phone acknowledges a successful IndexedDB commit.
+The live PPG, IMU and PPG stream-sync formats retain their version-1 layouts. Firmware v4.2.2 adds an offline archive control/data/status characteristic group and uses the readable archive-status characteristic to confirm that Stop has ended both capture states. Archive records are transferred in small notifications, checksummed by CRC32, and retained by the device until the phone acknowledges a successful IndexedDB commit.
 
 ## GATT service
 
@@ -26,6 +26,10 @@ Write exactly one byte:
 
 - `0x01`: start PPG and IMU streaming; reset the PPG sample index and shared stream time origin.
 - `0x02`: stop both streams and flush a final partial packet/block where possible.
+
+For firmware v4.2.2, a successful GATT write response is not treated as proof that capture has stopped. The browser reads the 32-byte archive-status characteristic before sending Stop and polls it afterward. It only finalizes the phone-side session when both `recording active` (flag bit 0) and `offline archive capture active` (flag bit 1) are clear for the same device session ID. If the status characteristic cannot be read or either flag remains active after the timeout, the app keeps the session open and asks the wearer to remain connected and retry Stop. Older firmware without the archive-status characteristic cannot provide this confirmation and is not considered Stop-confirmable by this app version.
+
+When BLE disconnects, firmware logs one of two states: active capture continues into the offline archive, or the device is idle with no active recording. The disconnect message is based on the actual `recordingActive` flag, not emitted unconditionally.
 
 The browser subscribes to PPG, PPG-sync and IMU notifications before issuing `0x01`.
 
@@ -140,7 +144,7 @@ Fragments are concatenated in ascending index order until the advertised payload
 
 ## Archive status characteristic
 
-The readable status characteristic is 32 bytes:
+The readable status characteristic is 32 bytes. Firmware refreshes it after START and after Stop has drained the FIFO, attempted to commit the final offline block, and cleared both capture flags:
 
 | Byte offset | Size | Meaning |
 |---:|---:|---|
@@ -161,6 +165,6 @@ Both sensors share the XIAO ESP32-C3 I²C bus: SDA D4/GPIO6, SCL D5/GPIO7, MAX30
 
 ## Compatibility and timing limits
 
-Older firmware that does not expose UUIDs `0007`–`0009` remains usable for live PPG/IMU streams but cannot recover samples captured while the phone is absent. M3.0.1 may lack the PPG-sync characteristic and cannot guarantee PPG/IMU alignment. M3.0.2 and later include the PPG-sync read-back path. The v4.2.1 archive protocol is additive and does not change the original PPG, IMU or sync packet layouts.
+Older firmware that does not expose UUIDs `0007`–`0009` remains usable for live PPG/IMU streams but cannot recover samples captured while the phone is absent. M3.0.1 may lack the PPG-sync characteristic and cannot guarantee PPG/IMU alignment. M3.0.2 and later include the PPG-sync read-back path. The v4.2.2 archive protocol is additive and does not change the original PPG, IMU or sync packet layouts.
 
 The elapsed-time field is `uint32` milliseconds and wraps after approximately 49.7 days of uninterrupted capture. It is intended for sessions much shorter than that. Archived medium waveforms can support exploratory pulse analysis only; summary tiers do not support beat-level metrics, calibrated SpO₂, respiration or PTT analysis.

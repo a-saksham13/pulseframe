@@ -1,5 +1,5 @@
 /*
-  PulseFrame v4.2.1 — PPG + IMU acquisition with tiered offline archive
+  PulseFrame v4.2.2 — confirmed Stop state and tiered offline archive
   Board: Seeed XIAO ESP32-C3
   Sensors:
     - MAX30102 (0x57) via SparkFun MAX3010x Sensor Library
@@ -120,9 +120,18 @@ class PulseFrameServerCallbacks : public NimBLEServerCallbacks {
   void onDisconnect(NimBLEServer* server, NimBLEConnInfo& connInfo, int reason) override {
     clientConnected = false;
     streaming = false;
-    if (recordingActive) archiveCapture = true;
-    updateArchiveStatus();
-    Serial.printf("BLE client disconnected (reason %d); capture continues to offline archive\n", reason);
+    if (recordingActive) {
+      archiveCapture = true;
+      updateArchiveStatus();
+      Serial.printf(
+        "BLE client disconnected (reason %d); active session %lu continues recording to offline archive\n",
+        reason, static_cast<unsigned long>(deviceSessionId)
+      );
+    } else {
+      archiveCapture = false;
+      updateArchiveStatus();
+      Serial.printf("BLE client disconnected (reason %d); device idle, no active recording\n", reason);
+    }
     NimBLEDevice::startAdvertising();
   }
 };
@@ -452,16 +461,29 @@ static void beginStreaming(uint64_t startedAtEpochMs) {
 }
 
 static void endStreaming() {
+  // Drain and send the final live PPG packet before changing the device state.
+  // If this was an offline capture, commit its final partial block before Stop
+  // is acknowledged by the readable archive-status characteristic.
   drainPpgFifo(true);
   sendPpgPacket();
-  if (archiveCapture) flushOfflineRawBlock();
+  bool finalBlockSaved = true;
+  if (archiveCapture) finalBlockSaved = flushOfflineRawBlock();
+
   streaming = false;
   archiveCapture = false;
   recordingActive = false;
-  devicePreferences.putBool("active", false);
-  Serial.printf("Capture stopped: %lu PPG samples, %lu IMU samples\n",
+  const size_t activeFlagWrite = devicePreferences.putBool("active", false);
+  if (!finalBlockSaved) {
+    archiveWriteFailed = true;
+    Serial.println("ERROR: Stop completed, but the final offline block was not committed to LittleFS.");
+  }
+  if (activeFlagWrite == 0) {
+    Serial.println("WARNING: Could not persist the inactive recording flag to Preferences.");
+  }
+  Serial.printf("Capture stopped: %lu PPG samples, %lu IMU samples; final offline block %s\n",
                 static_cast<unsigned long>(ppgSampleIndex),
-                static_cast<unsigned long>(imuSampleCount));
+                static_cast<unsigned long>(imuSampleCount),
+                finalBlockSaved ? "saved/not required" : "FAILED");
   updateArchiveStatus();
 }
 
@@ -476,8 +498,14 @@ static void processControlCommand() {
       for (uint8_t i = 0; i < 8; i++) epoch |= static_cast<uint64_t>(static_cast<uint8_t>(value[i + 1])) << (8 * i);
     }
     beginStreaming(epoch);
-  } else if (command == 0x02 && recordingActive) {
-    endStreaming();
+  } else if (command == 0x02) {
+    if (recordingActive) {
+      Serial.printf("STOP command received for device session %lu\n", static_cast<unsigned long>(deviceSessionId));
+      endStreaming();
+    } else {
+      Serial.println("STOP command received; no active capture was running.");
+      updateArchiveStatus();
+    }
   }
   controlCharacteristic->setValue("0");
 }
@@ -675,7 +703,7 @@ void setup() {
   Serial.begin(115200);
   delay(500);
   Serial.println();
-  Serial.println("PulseFrame v4.2.1 starting...");
+  Serial.println("PulseFrame v4.2.2 starting...");
 
   devicePreferences.begin("pfdevice", false);
   const bool wasCapturing = devicePreferences.getBool("active", false);
