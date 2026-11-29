@@ -1,16 +1,16 @@
 /**
- * PulseFrame M3.0.3 motion feature processor.
+ * PulseFrame M3.0.4 motion feature processor.
  *
  * IMU input: 25 Hz; acceleration in milli-g and gyroscope in deg/s.
  *
  * Baseline strategy:
- * - Global fallback thresholds are seeded from the supplied Phase-3 resting
- *   recording (Session 17): 1 s dynamic RMS p95 ~= 3.04 mg and 0.132 deg/s.
+ * - Pilot fallback is tuned for the current nose-mounted prototype using
+ *   Session 34 resting data; session-specific calibration remains preferred.
  * - A 5 s stationary calibration is attempted at the start of every session.
  * - The first 5 s must be stationary; start the activity after the baseline is
  *   accepted or rejected.
- * - Calibration is rejected if its 1 s-window p90 exceeds conservative
- *   stationary-reference limits; the Session-17-derived global fallback is kept.
+ * - Calibration checks both p90 motion magnitude and block-to-block MAD.
+ *   Clearly active head-movement/walking baselines are rejected.
  *
  * This remains an experimental engineering classifier, not a validated
  * activity-recognition or clinical motion-artifact algorithm.
@@ -21,25 +21,29 @@ const MAX_WINDOW_SECONDS = 4;
 const CALIBRATION_SECONDS = 5;
 const CALIBRATION_BLOCK_SECONDS = 1;
 const MIN_WINDOW_SAMPLES = 50;
-const CALIBRATION_MAX_ACCEL_P90_MG = 6.0;
-const CALIBRATION_MAX_GYRO_P90_DPS = 0.55;
+const CALIBRATION_MAX_ACCEL_P90_MG = 20.0;
+const CALIBRATION_MAX_GYRO_P90_DPS = 2.2;
+const CALIBRATION_MAX_ACCEL_MAD_MG = 3.0;
+const CALIBRATION_MAX_GYRO_MAD_DPS = 0.25;
 
 export const MOTION_CALIBRATION_CONFIG = Object.freeze({
   calibrationSeconds: CALIBRATION_SECONDS,
   maxAccelP90Mg: CALIBRATION_MAX_ACCEL_P90_MG,
   maxGyroP90Dps: CALIBRATION_MAX_GYRO_P90_DPS,
+  maxAccelMadMg: CALIBRATION_MAX_ACCEL_MAD_MG,
+  maxGyroMadDps: CALIBRATION_MAX_GYRO_MAD_DPS,
   adaptiveMadMultiplier: 5,
-  globalFallbackAccelLimitMg: 5.0,
-  globalFallbackGyroLimitDps: 0.85
+  globalFallbackAccelLimitMg: 20.0,
+  globalFallbackGyroLimitDps: 2.0
 });
 
-// Conservative global fallback thresholds seeded from Phase-3 Session 17.
+// Prototype-specific global fallback seeded from the latest nose-rest pilot session.
 export const GLOBAL_MOTION_BASELINE = Object.freeze({
-  source: 'Phase-3 resting recordings: Sessions 17, 25 and 29',
-  accelDynamicRmsP95Mg: 4.46,
-  gyroDynamicRmsP95Dps: 0.707,
-  stationaryAccelLimitMg: 5.0,
-  stationaryGyroLimitDps: 0.85
+  source: 'Phase-3 pilot setup: nose resting Session 34; fallback is prototype-specific, not a population norm',
+  accelDynamicRmsP95Mg: 20.0,
+  gyroDynamicRmsP95Dps: 2.0,
+  stationaryAccelLimitMg: 20.0,
+  stationaryGyroLimitDps: 2.0
 });
 
 function clamp(value, min, max) {
@@ -230,9 +234,15 @@ export class MotionProcessor {
     const accelP90 = percentile(accelValues, 0.90);
     const gyroP90 = percentile(gyroValues, 0.90);
 
+    // Accept a low-motion baseline using both magnitude and consistency.
+    // The pilot nose-rest recordings showed a higher absolute feature floor
+    // than the earlier finger-derived fallback, but substantially lower
+    // block-to-block MAD than head movement or walking.
     const accepted =
       accelP90 <= CALIBRATION_MAX_ACCEL_P90_MG &&
-      gyroP90 <= CALIBRATION_MAX_GYRO_P90_DPS;
+      gyroP90 <= CALIBRATION_MAX_GYRO_P90_DPS &&
+      accelMad <= CALIBRATION_MAX_ACCEL_MAD_MG &&
+      gyroMad <= CALIBRATION_MAX_GYRO_MAD_DPS;
 
     this.baseline = {
       accelMedianMg: accelMedian,
@@ -262,6 +272,9 @@ export class MotionProcessor {
         )
       };
     } else {
+      // Use a more realistic pilot fallback for this mounted prototype.
+      // A rejected baseline is still explicitly labelled; these limits do
+      // not imply a universal stationary threshold for other users/devices.
       this.baselineStatus = 'BASELINE_REJECTED';
       this.baselineLimits = {
         accelDynamicRmsMg: GLOBAL_MOTION_BASELINE.stationaryAccelLimitMg,

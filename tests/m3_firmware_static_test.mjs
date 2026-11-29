@@ -57,12 +57,14 @@ assert.match(app, /session\?\.ppgSyncReceived/);
 assert.match(app, /pendingPpgMetricAssociations/);
 assert.match(app, /motionAssociationStatus/);
 assert.match(motion, /session_stationary_calibration/);
-assert.match(motion, /stationaryAccelLimitMg: 5\.0/);
-assert.match(motion, /stationaryGyroLimitDps: 0\.85/);
+assert.match(motion, /stationaryAccelLimitMg: 20\.0/);
+assert.match(motion, /stationaryGyroLimitDps: 2\.0/);
+assert.match(motion, /CALIBRATION_MAX_ACCEL_MAD_MG = 3\.0/);
+assert.match(motion, /CALIBRATION_MAX_GYRO_MAD_DPS = 0\.25/);
 assert.doesNotMatch(app, /state\.motionProcessor\.reset\(\);\s*state\.ppgStreamOffsetMs = null/);
 
 assert.match(firmware, /if \(command == 0x01 && clientConnected && !streaming\)[\s\S]*?beginStreaming\(\);\s*\}/);
 assert.doesNotMatch(firmware, /beginStreaming\(\);\s*beginStreaming\(\);/);
 assert.match(firmware, /static void endStreaming\(\)[\s\S]*?drainPpgFifo\(true\);[\s\S]*?sendPpgPacket\(\);[\s\S]*?streaming = false/);
 
-console.log('M3.0.3 firmware/BLE/app static contract checks: PASS');
+console.log('M3.0.4 firmware/BLE/app static contract checks: PASS');

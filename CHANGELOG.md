@@ -1,3 +1,10 @@
+## M3.0.4
+
+- Refined the five-second stationary calibration gate using both motion magnitude (p90) and block-to-block consistency (MAD).
+- Updated prototype-specific fallback motion thresholds based on the new nose-mounted resting recording.
+- Replayed all four M3.0.3 nose recordings through the updated JavaScript motion processor.
+- No firmware, BLE packet, UUID or IndexedDB schema changes; website-only update.
+
 # Changelog
 
 ## M3.0.3

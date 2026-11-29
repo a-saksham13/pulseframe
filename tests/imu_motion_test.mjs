@@ -117,9 +117,12 @@ badSyncVersion.setUint8(1, 2);
 assert.throws(() => decodePpgSyncPacket(badSyncVersion), /Unsupported PPG sync/);
 
 // Global fallback is grounded in the user's stationary Phase-3 reference session.
-assert.equal(GLOBAL_MOTION_BASELINE.stationaryAccelLimitMg, 5.0);
-assert.equal(GLOBAL_MOTION_BASELINE.stationaryGyroLimitDps, 0.85);
-assert.equal(MOTION_CALIBRATION_CONFIG.maxGyroP90Dps, 0.55);
+assert.equal(GLOBAL_MOTION_BASELINE.stationaryAccelLimitMg, 20.0);
+assert.equal(GLOBAL_MOTION_BASELINE.stationaryGyroLimitDps, 2.0);
+assert.equal(MOTION_CALIBRATION_CONFIG.maxAccelP90Mg, 20.0);
+assert.equal(MOTION_CALIBRATION_CONFIG.maxGyroP90Dps, 2.2);
+assert.equal(MOTION_CALIBRATION_CONFIG.maxAccelMadMg, 3.0);
+assert.equal(MOTION_CALIBRATION_CONFIG.maxGyroMadDps, 0.25);
 assert.equal(MOTION_CALIBRATION_CONFIG.adaptiveMadMultiplier, 5);
 assert.equal(hasFutureMotionBracket(1000, 1021), false);
 assert.equal(hasFutureMotionBracket(1000, 1022), true);
@@ -147,6 +150,35 @@ assert.equal(headMetric.baselineStatus, 'CALIBRATED');
 assert.equal(headMetric.state, 'LOW_LEVEL_MOTION');
 assert.ok(headMetric.gyroDynamicRmsDps > headMetric.stationaryGyroLimitDps);
 
+// New pilot-rest gate: a stable but higher-noise nose-mounted resting baseline
+// (about 12 mg / 1.5 deg/s) must be accepted using p90 + MAD checks.
+function pilotRestSample(i) {
+  const t = i / 25;
+  return {
+    elapsedMs: (i + 1) * 40,
+    axMg: 11.5 * Math.sin(2 * Math.PI * 0.7 * t),
+    ayMg: 11.5 * Math.cos(2 * Math.PI * 0.7 * t),
+    azMg: 1000 + 11.5 * Math.sin(2 * Math.PI * 0.7 * t + 0.3),
+    gxDps: 1.5 * Math.sin(2 * Math.PI * 0.7 * t),
+    gyDps: 1.5 * Math.cos(2 * Math.PI * 0.7 * t),
+    gzDps: 1.5 * Math.sin(2 * Math.PI * 0.7 * t + 0.4)
+  };
+}
+const pilotRest = new MotionProcessor(25);
+let pilotRestMetric;
+for (let i = 0; i < 125; i++) pilotRestMetric = pilotRest.push(pilotRestSample(i));
+assert.equal(pilotRestMetric.baselineStatus, 'CALIBRATED');
+assert.ok(pilotRestMetric.baseline.accelP90Mg <= 20);
+assert.ok(pilotRestMetric.baseline.gyroP90Dps <= 2.2);
+assert.ok(pilotRestMetric.baseline.accelMadMg <= 3);
+assert.ok(pilotRestMetric.baseline.gyroMadDps <= 0.25);
+
+// Active movement at recording start must still be rejected as a baseline.
+const activeBaseline = new MotionProcessor(25);
+let activeBaselineMetric;
+for (let i = 0; i < 125; i++) activeBaselineMetric = activeBaseline.push(walkingSample(i));
+assert.equal(activeBaselineMetric.baselineStatus, 'BASELINE_REJECTED');
+
 // Walking detection is tested after a valid stationary calibration period.
 const walking = new MotionProcessor(25);
 for (let i = 0; i < 125; i++) walking.push(stationarySample(i));
@@ -164,8 +196,8 @@ let rejectedMetric;
 for (let i = 0; i < 125; i++) rejectedMetric = rejected.push(walkingSample(i));
 assert.equal(rejectedMetric.baselineStatus, 'BASELINE_REJECTED');
 assert.equal(rejectedMetric.baseline.source, 'global_phase3_fallback');
-assert.equal(rejectedMetric.stationaryAccelLimitMg, 5.0);
-assert.equal(rejectedMetric.stationaryGyroLimitDps, 0.85);
+assert.equal(rejectedMetric.stationaryAccelLimitMg, 20.0);
+assert.equal(rejectedMetric.stationaryGyroLimitDps, 2.0);
 
 // Stale timestamps are rejected and resetWindow preserves a valid baseline.
 const duplicate = rest.push({
@@ -207,4 +239,4 @@ assert.equal(nearest.timeDeltaMs, -12);
 assert.equal(nearest.absoluteTimeDeltaMs, 12);
 assert.equal(associateNearestMotionSample(4500, motionHistory, 120), null);
 
-console.log('M3.0.3 IMU/motion tests passed: calibration, fallback, classification, sync decode and temporal association.');
+console.log('M3.0.4 IMU/motion tests passed: calibration, fallback, classification, sync decode and temporal association.');
