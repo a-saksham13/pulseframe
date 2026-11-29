@@ -1,89 +1,82 @@
-# Phase 3 — Motion-aware PPG experiment protocol (M3.0.3)
+# Motion-aware PPG experiment protocol
 
 ## Purpose
 
-Measure IMU motion alongside PPG and investigate how head/frame movement relates to PPG signal quality and candidate HR. This is an engineering characterization experiment, not a validated activity-recognition or medical-monitoring study.
+Characterise how eyewear-frame motion relates to reflective PPG signal quality and candidate pulse estimates. The protocol is an engineering experiment, not a validated activity-recognition or clinical-monitoring study.
 
-## Sampling
+## Acquisition configuration
 
-- PPG: nominal 100 Hz, RED + IR.
-- IMU: nominal 25 Hz, 3-axis acceleration and 3-axis angular rate.
-- M3.0.2 introduced a first-PPG-sample timestamp on the same ESP32 stream clock used by IMU samples. M3.0.3 defers association until an IMU sample at least 22 ms after the PPG timestamp has arrived, then chooses the nearest IMU sample within ±65 ms. This reduces past-only association bias from asynchronous BLE notifications. It remains coarse software association, not precision synchronization, and must not be used for PTT claims.
+- PPG: MAX30102 RED and IR channels, nominal 100 Hz.
+- Motion: MPU6050 three-axis acceleration and angular rate, nominal 25 Hz.
+- Mounting: fixed eyewear optical-sensor mount and a rigidly attached IMU.
+- Transport: BLE PPG v1, IMU v1 and PPG stream-sync v1.
+- Storage: browser IndexedDB for sessions, metrics and received raw sample blocks.
+
+The end-user application does not ask the wearer to choose a sensor location, movement condition or breathing protocol. For a controlled research experiment, the protocol condition and trial notes should be recorded in a separate researcher-controlled lab log and associated with a session identifier after collection. The application's movement labels are separate from the experimental condition labels.
 
 ## Session baseline calibration
 
-At the beginning of every recording, the first 5 seconds of IMU samples are used for a stationary baseline calibration. The user should put on/secure the glasses, begin the recording while seated or otherwise stationary, and keep their head and frame still during these first 5 seconds. Begin the requested activity only after this calibration period.
+At the beginning of each recording, the motion processor uses the first five seconds for session-specific stationary calibration. A controlled experiment should start with the wearer and eyewear frame still during this interval. A data gap during calibration restarts the calibration window. If the opening interval contains substantial movement or fails the consistency checks, the baseline is rejected and the prototype fallback is used.
 
-The global fallback values are seeded from the stationary Phase-3 Sessions 17, 25 and 29 recordings:
+The M3.0.4 acceptance gate checks all of the following:
 
-- 1-second dynamic acceleration RMS p95: approximately 3.04 mg.
-- The pooled resting 1-second dynamic gyro RMS p95 is approximately 0.707 °/s.
-- Conservative fallback stationary limits: 5.0 mg and 0.85 °/s.
+| Calibration statistic | Maximum accepted value |
+|---|---:|
+| Acceleration p90 across five one-second blocks | 20 mg |
+| Gyroscope p90 across five one-second blocks | 2.2 °/s |
+| Acceleration block-to-block MAD | 3 mg |
+| Gyroscope block-to-block MAD | 0.25 °/s |
 
-A session calibration is accepted only if the p90 across its five 1-second calibration blocks is no greater than 6 mg acceleration and 0.55 °/s gyroscope variation. If it fails, PulseFrame retains the global fallback limits (5.0 mg and 0.85 °/s) and marks the baseline `BASELINE_REJECTED`. For an accepted calibration, limits are adapted from the session median and MAD: acceleration uses `max(5.0 mg, median + max(5×MAD, 1.0 mg))`; gyroscope uses `max(0.12 °/s, median + max(5×MAD, 0.05 °/s))`. A data gap during calibration restarts the 5-second calibration; a gap after calibration resets the feature window but preserves the accepted baseline.
-
-These global values are project/device starting thresholds derived from one resting recording; they are not universal human constants. Per-session calibration accommodates differences in board mounting, frame fit, orientation, and individual stillness.
+When the gate is rejected, the implementation uses its fallback limits of 20 mg acceleration dynamic RMS and 2.0 °/s gyroscope dynamic RMS. The accepted-session adaptive thresholds are derived from the session's own median and MAD. These values are prototype-specific; they are not physiological norms or universal motion boundaries.
 
 ## Experimental motion states
 
-| State | Meaning |
+| State | Interpretation in this implementation |
 |---|---|
-| `CALIBRATING` | Collecting the initial 5-second stationary baseline |
-| `WARMING_UP` | Baseline is ready, but the 4-second rolling feature window is not full after a reset/gap |
-| `STATIONARY` | Acceleration and gyroscope dynamic RMS remain within calibrated stationary limits |
-| `LOW_LEVEL_MOTION` | Motion is above the stationary limits but below the general-motion threshold |
-| `GENERAL_MOTION` | More substantial non-walking-like motion |
-| `WALKING_LIKE` | Strong periodic acceleration in a walking-like frequency range |
+| `CALIBRATING` | Collecting the initial stationary baseline |
+| `WARMING_UP` | Baseline available; rolling feature window is not yet full |
+| `STATIONARY` | Features remain within the current stationary limits |
+| `LOW_LEVEL_MOTION` | Motion above stationary limits but below the general-motion region |
+| `GENERAL_MOTION` | More substantial movement not classified as walking-like |
+| `WALKING_LIKE` | Periodic acceleration features meet the walking-like heuristic |
 
-These are transparent engineering heuristics, not validated activity labels. Gentle head movement and recovery can overlap in their IMU feature distributions; the classifier intentionally does not claim to distinguish them reliably yet.
+These are heuristic labels. General motion is not a dedicated head-gesture detector, and walking-like is not a validated gait classification.
 
-## Conditions
+## Example conditions
 
-Record separate sessions, keeping the glasses, sensor position, frame mounting and room conditions as consistent as practical. Begin every session with 5 stationary seconds before starting the named activity.
+The four-condition evaluation used short separate recordings of:
 
-| Condition | Suggested duration | Procedure |
-|---|---:|---|
-| Resting / stationary | 60 s | Sit comfortably and remain still throughout. |
-| Gentle head movement | 60 s | First 5 s still; then slowly turn left/right and look slightly up/down. |
-| Walking | 60 s | First 5 s still; then walk slowly on a clear, level path only if the glasses and all wires are securely mounted. |
-| Recovery | 60–120 s | Start recording after movement, remain still for the first 5 s and continue resting. |
+| Condition | Example procedure |
+|---|---|
+| Resting / stationary | Remain seated and keep head/frame still |
+| Gentle head movement | Slowly turn left/right and look slightly up/down |
+| Walking | Walk slowly on a level, clear path with all hardware securely mounted |
+| Recovery | Remain still after a period of movement |
 
-Repeat each condition 2–3 times where practical. Do not force movement or continue if uncomfortable. Do not walk with unsecured electronics or wires.
+For repeatability, use the same eyewear geometry and sensor mounting, begin with a stationary calibration interval, record the condition label outside the end-user app, and repeat each condition several times where practical. Do not walk with loose wires or unsecured electronics.
 
-## App session metadata
+## Data recorded
 
-For each recording, select:
-
-- Sensor location: actual PPG position (initially `nose`; use `finger` only for a bench/reference test).
-- Recording protocol: usually `Natural breathing` unless breathing is the study variable.
-- Activity condition: `Resting / stationary`, `Gentle head movement`, `Walking`, or `Recovery`.
-- Notes: glasses fit, sensor pressure, frame orientation, any adjustment or interruption.
-
-The activity condition is the user-entered experiment label. The app's motion state is a separate experimental estimate and should not be assumed to equal the protocol label.
-
-## What PulseFrame records
-
-- Raw PPG RED/IR samples and optical contact validity.
-- Raw IMU acceleration (mg) and angular rate (°/s), with ESP32 elapsed timestamps.
-- PPG first-sample stream offset and sync status/source.
-- Nearest IMU motion feature associated with each PPG sample, signed timing residual and alignment coverage.
-- Rolling dynamic acceleration RMS, gyro RMS, motion score and motion state.
-- Baseline calibration statistics, acceptance/rejection and stationary thresholds.
-- Missing/duplicate IMU sample counts and IMU stream-gap events.
+- Raw RED/IR PPG samples with sample indices and stream time offset.
+- Raw IMU axes, elapsed timestamps and derived motion features.
+- PPG/IMU association status, signed timing residual and alignment coverage.
+- Pulse estimates, detector agreement and signal-quality/contact state.
+- Missing, duplicate and invalid sample counters and explicit gap/contact events.
+- Session-level summary metrics.
 
 ## Analysis questions
 
-1. Does the motion score rise during deliberately moving conditions?
-2. Are walking-like labels associated with periodic acceleration magnitude?
-3. Do PPG quality, detector agreement, optical contact or reportable-HR-window coverage change during higher-motion periods?
-4. Does PPG quality recover during recovery?
-5. Are results repeatable across repeated trials?
-6. What fraction of PPG samples receive a nearby IMU feature within the 65 ms association tolerance?
+1. Do motion features separate stationary, general-motion and walking-like conditions in repeated trials?
+2. How do pulse-estimation availability and signal quality vary across motion conditions?
+3. Does optical contact remain stable during movement and recovery?
+4. How much sample loss occurs on each BLE stream?
+5. What fraction of PPG samples receive an IMU association within the configured ±65 ms tolerance?
+6. Are results repeatable across repeated trials and different wearers?
 
 ## Interpretation limits
 
-- Motion labels and score are experimental heuristics, not validated activity recognition.
-- High motion does not automatically invalidate PPG; first inspect the empirical relationship between motion and signal quality.
-- The global fallback is derived from three supplied resting recordings and is not a universal constant; session calibration is preferred when accepted.
-- Shared ESP32 elapsed time supports coarse Phase-3 correlation only. PPG time is reconstructed from the first PPG FIFO sample timestamp and nominal 100 Hz sample index. This is not suitable for precision PTT.
-- PPG-derived HR, SQI and respiratory estimates remain experimental. RED/IR ratio is not calibrated SpO₂.
+- The current four short recordings came from one wearer and do not establish general performance.
+- Movement labels and scores are heuristic, not validated activity recognition.
+- Shared ESP32 elapsed time supports coarse motion/PPG correlation only. It is not a precision hardware sampling clock and is unsuitable for pulse-transit-time analysis.
+- PPG-derived pulse and respiratory-rate estimates are experimental; no simultaneous independent reference is available in the four-session motion evaluation.
+- No calibrated SpO₂ percentage or blood-pressure estimate is provided.

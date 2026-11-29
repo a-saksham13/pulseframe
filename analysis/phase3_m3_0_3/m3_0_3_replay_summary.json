@@ -1,8 +1,7 @@
 {
   "version": "M3.0.3",
-  "sessions": [
+  "trials": [
     {
-      "session": 25,
       "location": "finger",
       "condition": "rest",
       "ppgSamples": 6589,
@@ -35,10 +34,10 @@
       "alignmentCoveragePct": 99.90893914099256,
       "alignmentAgeMedianMs": 10,
       "alignmentAgeP95Ms": 20,
-      "alignmentAgeMaxMs": 119
+      "alignmentAgeMaxMs": 119,
+      "trial": "A"
     },
     {
-      "session": 26,
       "location": "finger",
       "condition": "head_movement",
       "ppgSamples": 6696,
@@ -72,10 +71,10 @@
       "alignmentCoveragePct": 99.92532855436082,
       "alignmentAgeMedianMs": 10,
       "alignmentAgeP95Ms": 20,
-      "alignmentAgeMaxMs": 109
+      "alignmentAgeMaxMs": 109,
+      "trial": "B"
     },
     {
-      "session": 27,
       "location": "finger",
       "condition": "walking",
       "ppgSamples": 7415,
@@ -111,10 +110,10 @@
       "alignmentCoveragePct": 99.8111935266352,
       "alignmentAgeMedianMs": 13,
       "alignmentAgeP95Ms": 17,
-      "alignmentAgeMaxMs": 136
+      "alignmentAgeMaxMs": 136,
+      "trial": "C"
     },
     {
-      "session": 28,
       "location": "finger",
       "condition": "recovery",
       "ppgSamples": 6112,
@@ -148,10 +147,10 @@
       "alignmentCoveragePct": 99.91819371727749,
       "alignmentAgeMedianMs": 13,
       "alignmentAgeP95Ms": 17,
-      "alignmentAgeMaxMs": 106
+      "alignmentAgeMaxMs": 106,
+      "trial": "D"
     },
     {
-      "session": 29,
       "location": "nose",
       "condition": "rest",
       "ppgSamples": 4228,
@@ -185,10 +184,10 @@
       "alignmentCoveragePct": 99.9763481551561,
       "alignmentAgeMedianMs": 13,
       "alignmentAgeP95Ms": 17,
-      "alignmentAgeMaxMs": 67
+      "alignmentAgeMaxMs": 67,
+      "trial": "E"
     },
     {
-      "session": 30,
       "location": "nose",
       "condition": "head_movement",
       "ppgSamples": 4854,
@@ -222,10 +221,10 @@
       "alignmentCoveragePct": 99.93819530284301,
       "alignmentAgeMedianMs": 13,
       "alignmentAgeP95Ms": 17,
-      "alignmentAgeMaxMs": 87
+      "alignmentAgeMaxMs": 87,
+      "trial": "F"
     },
     {
-      "session": 31,
       "location": "nose",
       "condition": "walking",
       "ppgSamples": 6964,
@@ -259,10 +258,10 @@
       "alignmentCoveragePct": 99.92820218265365,
       "alignmentAgeMedianMs": 13,
       "alignmentAgeP95Ms": 17,
-      "alignmentAgeMaxMs": 107
+      "alignmentAgeMaxMs": 107,
+      "trial": "G"
     },
     {
-      "session": 32,
       "location": "nose",
       "condition": "recovery",
       "ppgSamples": 6914,
@@ -296,7 +295,8 @@
       "alignmentCoveragePct": 99.81197570147526,
       "alignmentAgeMedianMs": 12,
       "alignmentAgeP95Ms": 17,
-      "alignmentAgeMaxMs": 114
+      "alignmentAgeMaxMs": 114,
+      "trial": "H"
     }
   ]
 }

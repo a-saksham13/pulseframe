@@ -1,5 +1,0 @@
-session,condition,samples,duration_s,baseline_status,baseline_accepted,calibration_accel_p90_mg,calibration_gyro_p90_dps,stationary_accel_limit_mg,stationary_gyro_limit_dps,accel_rms_median_mg,accel_rms_p90_mg,gyro_rms_median_dps,gyro_rms_p90_dps,classified_windows,stationary_windows,low_level_motion_windows,general_motion_windows,walking_like_windows,calibrating_samples
-17,rest,1511,60.4,CALIBRATED,True,2.042,0.119,5,0.25,2.091,2.653,0.111,0.128,1387,1387,0,0,0,124
-18,gentle_head_movement,1510,60.44,BASELINE_REJECTED,False,10.425,0.827,5,0.25,4.264,4.932,0.645,0.793,1386,0,1386,0,0,124
-19,walking,2596,103.8,BASELINE_REJECTED,False,89.448,15.85,5,0.25,85.603,92.908,17.992,26.722,2472,0,0,13,2459,124
-20,recovery,1354,54.12,BASELINE_REJECTED,False,4.463,0.902,5,0.25,3.8,5.828,0.608,1.394,1230,0,1230,0,0,124

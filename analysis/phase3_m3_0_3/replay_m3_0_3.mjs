@@ -25,14 +25,17 @@ function percentile(values, q) {
 }
 
 const inputDir = process.argv[2];
-const outputDir = process.argv[3] || './results';
-if (!inputDir) throw new Error('Usage: node replay_m3_0_3.mjs <recorded_data_dir> [output_dir]');
+const outputDir = process.argv[3] || './analysis-output/m3_0_3';
+if (!inputDir) throw new Error('Usage: node replay_m3_0_3.mjs <recorded_data_dir> [output_dir] (expects trial_A_imu.csv + trial_A_ppg.csv through trial_H)');
 fs.mkdirSync(outputDir,{recursive:true});
 
 const summaries=[];
-for (let session=25; session<=32; session++) {
-  const loc=session<=28?'finger':'nose';
-  const file=path.join(inputDir,`pulseframe_${loc}_${session}_imu.csv`);
+const conditions=['rest','head_movement','walking','recovery'];
+for (let index=0; index<8; index++) {
+  const trial=String.fromCharCode(65+index);
+  const loc=index<4?'finger':'nose';
+  const condition=conditions[index%4];
+  const file=path.join(inputDir,`trial_${trial}_imu.csv`);
   const rows=readCsv(file);
   const proc=new MotionProcessor(25);
   let prev=null, missing=0, duplicates=0, calibrations=0;
@@ -62,7 +65,7 @@ for (let session=25; session<=32; session++) {
     if (Number.isFinite(result.motionScore)) scores.push(result.motionScore);
   }
   const final=proc.snapshot();
-  const ppgFile=path.join(inputDir,`pulseframe_${loc}_${session}.csv`);
+  const ppgFile=path.join(inputDir,`trial_${trial}_ppg.csv`);
   const ppg=readCsv(ppgFile);
   const imuElapsed=rows.map(r=>Number(r.elapsed_ms)).filter(Number.isFinite);
   const ppgTimes=ppg.map(r=>Number(r.relative_time_s)*1000+Number(r.ppg_stream_offset_ms)).filter(Number.isFinite);
@@ -77,7 +80,7 @@ for (let session=25; session<=32; session++) {
   }
   const aligned=align.filter(x=>x<=65).length;
   const summary={
-    session,location:loc,condition:({25:'rest',26:'head_movement',27:'walking',28:'recovery',29:'rest',30:'head_movement',31:'walking',32:'recovery'})[session],
+    trial,location:loc,condition,
     ppgSamples:ppg.length,imuSamples:rows.length,missingImuSamples:missing,duplicateImuSamples:duplicates,
     baselineStatus:final.baselineStatus,baseline:final.baseline,
     stationaryAccelLimitMg:final.stationaryAccelLimitMg,stationaryGyroLimitDps:final.stationaryGyroLimitDps,
@@ -90,13 +93,13 @@ for (let session=25; session<=32; session++) {
     alignmentAgeMaxMs:align.length?Math.max(...align):null
   };
   summaries.push(summary);
-  console.log(`${session} ${loc}/${summary.condition}: baseline=${summary.baselineStatus}, thresholds=${summary.stationaryAccelLimitMg.toFixed(2)}mg/${summary.stationaryGyroLimitDps.toFixed(3)}dps, states=${JSON.stringify(states)}, nearest align=${summary.alignmentCoveragePct.toFixed(1)}%`);
+  console.log(`Trial ${trial} ${loc}/${summary.condition}: baseline=${summary.baselineStatus}, thresholds=${summary.stationaryAccelLimitMg.toFixed(2)}mg/${summary.stationaryGyroLimitDps.toFixed(3)}dps, states=${JSON.stringify(states)}, nearest align=${summary.alignmentCoveragePct.toFixed(1)}%`);
 }
-fs.writeFileSync(path.join(outputDir,'m3_0_3_replay_summary.json'),JSON.stringify({version:'M3.0.3',sessions:summaries},null,2));
-const csvHeaders=['session','location','condition','ppg_samples','imu_samples','missing_imu_samples','baseline_status','stationary_accel_limit_mg','stationary_gyro_limit_dps','stationary','low_level_motion','general_motion','walking_like','alignment_coverage_pct','alignment_age_median_ms','alignment_age_p95_ms','alignment_age_max_ms'];
+fs.writeFileSync(path.join(outputDir,'m3_0_3_replay_summary.json'),JSON.stringify({version:'M3.0.3',trials:summaries},null,2));
+const csvHeaders=['trial','location','condition','ppg_samples','imu_samples','missing_imu_samples','baseline_status','stationary_accel_limit_mg','stationary_gyro_limit_dps','stationary','low_level_motion','general_motion','walking_like','alignment_coverage_pct','alignment_age_median_ms','alignment_age_p95_ms','alignment_age_max_ms'];
 const csv=[csvHeaders.join(',')];
 for(const s of summaries){
  const sc=s.stateCounts;
- csv.push([s.session,s.location,s.condition,s.ppgSamples,s.imuSamples,s.missingImuSamples,s.baselineStatus,s.stationaryAccelLimitMg,s.stationaryGyroLimitDps,sc.STATIONARY||0,sc.LOW_LEVEL_MOTION||0,sc.GENERAL_MOTION||0,sc.WALKING_LIKE||0,s.alignmentCoveragePct,s.alignmentAgeMedianMs,s.alignmentAgeP95Ms,s.alignmentAgeMaxMs].join(','));
+ csv.push([s.trial,s.location,s.condition,s.ppgSamples,s.imuSamples,s.missingImuSamples,s.baselineStatus,s.stationaryAccelLimitMg,s.stationaryGyroLimitDps,sc.STATIONARY||0,sc.LOW_LEVEL_MOTION||0,sc.GENERAL_MOTION||0,sc.WALKING_LIKE||0,s.alignmentCoveragePct,s.alignmentAgeMedianMs,s.alignmentAgeP95Ms,s.alignmentAgeMaxMs].join(','));
 }
 fs.writeFileSync(path.join(outputDir,'m3_0_3_replay_summary.csv'),csv.join('\n')+'\n');

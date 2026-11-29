@@ -2,51 +2,51 @@
 
 ## Dataset
 
-Eight paired PPG/IMU sessions from the supplied `Pulseframe finger and nose recordings.zip` were used:
+Eight paired PPG/IMU trials from the development evaluation dataset were used:
 
-| Session | PPG location | Activity label |
+| Trial | PPG location | Activity label |
 |---:|---|---|
-| 25 | Finger | Rest |
-| 26 | Finger | Gentle head movement |
-| 27 | Finger | Walking |
-| 28 | Finger | Recovery |
-| 29 | Nose | Rest |
-| 30 | Nose | Gentle head movement |
-| 31 | Nose | Walking |
-| 32 | Nose | Recovery |
+| A | Finger | Rest |
+| B | Finger | Gentle head movement |
+| C | Finger | Walking |
+| D | Finger | Recovery |
+| E | Nose | Rest |
+| F | Nose | Gentle head movement |
+| G | Nose | Walking |
+| H | Nose | Recovery |
 
 The updated JavaScript `MotionProcessor` was replayed against each IMU CSV. PPG timestamps were then matched offline against the nearest timestamp in the complete IMU CSV to estimate what deferred nearest-sample association should select.
 
 ## Replay results
 
-| Session | Condition | Baseline | Accel limit (mg) | Gyro limit (°/s) | Main states after calibration | Offline PPG alignment |
+| Trial | Condition | Baseline | Accel limit (mg) | Gyro limit (°/s) | Main states after calibration | Offline PPG alignment |
 |---:|---|---|---:|---:|---|---:|
-| 25 | Finger rest | Accepted | 5.00 | 0.812 | 1,520 stationary | 99.91% |
-| 26 | Finger head movement | Accepted | 5.00 | 0.494 | 769 stationary; 778 low-level | 99.93% |
-| 27 | Finger walking | Rejected | 5.00 | 0.850 | 1,141 walking-like; 469 general | 99.81% |
-| 28 | Finger recovery | Accepted | 5.00 | 0.130 | 1,356 stationary; 46 low-level | 99.92% |
-| 29 | Nose rest | Accepted | 5.00 | 0.670 | 855 stationary; 77 low-level | 99.98% |
-| 30 | Nose head movement | Rejected | 5.00 | 0.850 | 1,010 general; 78 walking-like | 99.94% |
-| 31 | Nose walking | Rejected | 5.00 | 0.850 | 1,321 walking-like; 294 general | 99.93% |
-| 32 | Nose recovery | Rejected | 5.00 | 0.850 | 779 low-level; 823 warming-up | 99.81% |
+| A | Finger rest | Accepted | 5.00 | 0.812 | 1,520 stationary | 99.91% |
+| B | Finger head movement | Accepted | 5.00 | 0.494 | 769 stationary; 778 low-level | 99.93% |
+| C | Finger walking | Rejected | 5.00 | 0.850 | 1,141 walking-like; 469 general | 99.81% |
+| D | Finger recovery | Accepted | 5.00 | 0.130 | 1,356 stationary; 46 low-level | 99.92% |
+| E | Nose rest | Accepted | 5.00 | 0.670 | 855 stationary; 77 low-level | 99.98% |
+| F | Nose head movement | Rejected | 5.00 | 0.850 | 1,010 general; 78 walking-like | 99.94% |
+| G | Nose walking | Rejected | 5.00 | 0.850 | 1,321 walking-like; 294 general | 99.93% |
+| H | Nose recovery | Rejected | 5.00 | 0.850 | 779 low-level; 823 warming-up | 99.81% |
 
-Each session includes 124 calibration samples in the `CALIBRATING` state. Sessions 27, 30, 31 and 32 were rejected because the first five-second block was not sufficiently stationary. This is expected when the activity starts too early or movement continues into the calibration period. For the next recordings, begin the session while still and wait five seconds before activity.
+Each session includes 124 calibration samples in the `CALIBRATING` state. Trials C, F, G and H were rejected because the first five-second block was not sufficiently stationary. This is expected when the activity starts too early or movement continues into the calibration period. For the next recordings, begin the session while still and wait five seconds before activity.
 
 ## Interpretation
 
 ### Baseline
 
-- Both resting sessions (25 and 29) now pass calibration under the updated 0.55 °/s gyro p90 gate.
-- Finger head-movement session 26 passes the initial calibration, then divides approximately evenly between stationary and low-level movement. This is consistent with a relatively subtle head-movement recording.
-- Finger recovery session 28 passes calibration and is predominantly stationary.
+- Both resting sessions (A and E) now pass calibration under the updated 0.55 °/s gyro p90 gate.
+- Finger head-movement trial B passes the initial calibration, then divides approximately evenly between stationary and low-level movement. This is consistent with a relatively subtle head-movement recording.
+- Finger recovery trial D passes calibration and is predominantly stationary.
 - The four rejected sessions show that the initial five seconds must remain stationary. The fallback is used rather than learning an active movement as a resting baseline.
 
 ### Motion classification
 
-- Walking sessions (27 and 31) are predominantly walking-like/general-motion.
-- Nose head movement (30) is predominantly general motion.
-- Finger head movement (26) is detected as low-level movement in about half of the post-calibration rolling windows.
-- Recovery session 32 is not a clean stationary recovery example at its beginning; it remains low-level/warming-up after calibration rejection.
+- Walking trials (C and G) are predominantly walking-like/general-motion.
+- Nose head movement (F) is predominantly general motion.
+- Finger head movement (B) is detected as low-level movement in about half of the post-calibration rolling windows.
+- Recovery trial H is not a clean stationary recovery example at its beginning; it remains low-level/warming-up after calibration rejection.
 - The classifier does not attempt to distinguish head movement from recovery when their feature distributions overlap.
 
 ### PPG/IMU association

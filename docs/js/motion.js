@@ -4,8 +4,8 @@
  * IMU input: 25 Hz; acceleration in milli-g and gyroscope in deg/s.
  *
  * Baseline strategy:
- * - Pilot fallback is tuned for the current nose-mounted prototype using
- *   Session 34 resting data; session-specific calibration remains preferred.
+ * - Pilot fallback is tuned from a stationary nose-mounted reference recording;
+ *   per-session calibration remains preferred.
  * - A 5 s stationary calibration is attempted at the start of every session.
  * - The first 5 s must be stationary; start the activity after the baseline is
  *   accepted or rejected.
@@ -39,7 +39,7 @@ export const MOTION_CALIBRATION_CONFIG = Object.freeze({
 
 // Prototype-specific global fallback seeded from the latest nose-rest pilot session.
 export const GLOBAL_MOTION_BASELINE = Object.freeze({
-  source: 'Phase-3 pilot setup: nose resting Session 34; fallback is prototype-specific, not a population norm',
+  source: 'Phase-3 stationary nose-mounted pilot reference; fallback is prototype-specific, not a population norm',
   accelDynamicRmsP95Mg: 20.0,
   gyroDynamicRmsP95Dps: 2.0,
   stationaryAccelLimitMg: 20.0,

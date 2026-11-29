@@ -1,0 +1,6 @@
+# Python dependencies for the optional PPG respiratory-analysis script.
+# Tested with Python 3.11; install with: python -m pip install -r requirements-analysis.txt
+numpy>=1.24,<3
+pandas>=2.0,<4
+scipy>=1.10,<2
+matplotlib>=3.7,<4

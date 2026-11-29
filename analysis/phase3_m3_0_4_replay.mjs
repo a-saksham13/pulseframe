@@ -3,7 +3,7 @@ import path from 'node:path';
 import { MotionProcessor } from '../docs/js/motion.js';
 
 const inputDir = process.argv[2];
-const outputCsv = process.argv[3] || 'phase3_m3_0_4_replay.csv';
+const outputCsv = process.argv[3] || 'analysis-output/phase3_m3_0_4_replay.csv';
 if (!inputDir) {
   console.error('Usage: node analysis/phase3_m3_0_4_replay.mjs <recording-folder> [output.csv]');
   process.exit(2);
@@ -19,7 +19,10 @@ function readCsv(file) {
 }
 
 const results = [];
-for (const name of fs.readdirSync(inputDir).filter(n => n.endsWith('_imu.csv')).sort()) {
+const imuFiles = fs.readdirSync(inputDir).filter(n => n.endsWith('_imu.csv')).sort();
+if (imuFiles.length === 0) throw new Error(`No *_imu.csv files found in ${inputDir}`);
+for (const [index, name] of imuFiles.entries()) {
+  const trial = String.fromCharCode(65 + index);
   const file = path.join(inputDir, name);
   const rows = readCsv(file);
   const processor = new MotionProcessor(25);
@@ -60,15 +63,22 @@ for (const name of fs.readdirSync(inputDir).filter(n => n.endsWith('_imu.csv')).
     };
   }
   const classified = Object.values(states).reduce((a, b) => a + b, 0);
-  const sessionId = name.match(/pulseframe_nose_(\d+)_imu\.csv/)?.[1];
-  const metaFile = `pulseframe_session_${sessionId}_metadata.json`;
+  const sessionId = name.match(/_(\d+)_imu\.csv$/)?.[1];
+  const metadataCandidates = [
+    sessionId ? `pulseframe_session_${sessionId}_metadata.json` : null,
+    `trial_${trial}_metadata.json`,
+    `${path.basename(name, '_imu.csv')}_metadata.json`
+  ].filter(Boolean);
   let condition = 'unknown';
-  try {
-    const metadata = JSON.parse(fs.readFileSync(path.join(inputDir, metaFile), 'utf8'));
-    condition = metadata.session?.activityConditionLabel || 'unknown';
-  } catch {}
+  for (const metaFile of metadataCandidates) {
+    try {
+      const metadata = JSON.parse(fs.readFileSync(path.join(inputDir, metaFile), 'utf8'));
+      condition = metadata.session?.activityConditionLabel || metadata.activityConditionLabel || 'unknown';
+      if (condition !== 'unknown') break;
+    } catch {}
+  }
   const result = {
-    file: name,
+    trial,
     condition,
     samples: rows.length,
     gapEvents: gapCount,

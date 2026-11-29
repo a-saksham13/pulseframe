@@ -3,9 +3,9 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <meta name="theme-color" content="#101b2a">
-  <meta name="description" content="PulseFrame smart-eyewear PPG and IMU monitor">
-  <title>PulseFrame · PPG Monitor</title>
+  <meta name="theme-color" content="#10251f">
+  <meta name="description" content="PulseFrame is an experimental local-first smart-eyewear PPG and movement monitoring prototype.">
+  <title>PulseFrame | Smart Eyewear Monitoring</title>
   <link rel="manifest" href="./manifest.json">
   <link rel="icon" href="./assets/pulseframe.svg" type="image/svg+xml">
   <link rel="stylesheet" href="./css/style.css">
@@ -13,229 +13,131 @@
 <body>
   <header class="topbar">
     <div class="brand-lockup">
-      <div class="brand-mark">P</div>
+      <div class="brand-mark" aria-hidden="true">P</div>
       <div>
         <div class="brand-name">PulseFrame</div>
-        <div class="brand-subtitle">SMART EYEWEAR · PPG + IMU MONITOR · M3.0.3</div>
+        <div class="brand-subtitle">SMART EYEWEAR MONITORING</div>
       </div>
     </div>
-    <div class="connection-pill" id="connectionPill">
-      <span class="status-dot"></span>
-      <span id="connectionText">Not connected</span>
+    <div class="header-actions">
+      <div class="connection-pill" id="connectionPill">
+        <span class="status-dot"></span>
+        <span id="connectionText">Not connected</span>
+      </div>
+      <button class="button button-quiet button-small" id="disconnectButton" disabled>Disconnect</button>
     </div>
   </header>
 
   <main class="app-shell">
     <section class="panel device-panel" id="devicePanel">
       <div class="device-copy">
-        <div class="eyebrow">DEVICE</div>
-        <h1>Connect your glasses</h1>
-        <p>Turn on the XIAO ESP32-C3 with the MAX30102 and MPU6050 connected to the shared I²C bus, then connect over Bluetooth Low Energy.</p>
+        <div class="eyebrow">YOUR MONITORING DEVICE</div>
+        <h1>Welcome to PulseFrame</h1>
+        <p>Wear your glasses, connect over Bluetooth, and keep this page open while monitoring. Your recordings are saved on this phone.</p>
       </div>
       <div class="device-actions">
-        <button class="button button-primary" id="connectButton">Connect device</button>
-        <button class="button button-quiet" id="disconnectButton" disabled>Disconnect</button>
+        <button class="button button-primary" id="connectButton">Connect glasses</button>
       </div>
-      <p class="inline-note" id="browserNotice"></p>
+      <p class="inline-note" id="browserNotice">Use Chrome on Android with Bluetooth enabled.</p>
       <p class="error-note" id="errorMessage" role="alert"></p>
     </section>
 
     <nav class="tabs" aria-label="Main navigation">
-      <button class="tab-button active" data-tab="liveTab"><span>◉</span> Live</button>
-      <button class="tab-button" data-tab="historyTab"><span>◷</span> History</button>
-      <button class="tab-button" data-tab="analyticsTab"><span>▥</span> Analytics</button>
+      <button class="tab-button active" data-tab="liveTab">Overview</button>
+      <button class="tab-button" data-tab="historyTab">History</button>
+      <button class="tab-button" data-tab="analyticsTab">Insights</button>
+      <button class="tab-button" data-tab="settingsTab">Settings</button>
     </nav>
 
     <section class="tab-content active" id="liveTab">
       <div class="section-heading">
         <div>
-          <div class="eyebrow">REAL-TIME MONITORING</div>
-          <h2>Live readings</h2>
+          <div class="eyebrow">LIVE MONITORING</div>
+          <h2>Your readings</h2>
         </div>
         <span class="small-status" id="streamStatus">Waiting for device</span>
       </div>
 
-      <div class="metric-grid">
+      <div class="metric-grid primary-grid">
         <article class="metric-card metric-primary">
-          <div class="metric-label">PULSE RATE · EXPERIMENTAL</div>
+          <div class="metric-label">PULSE RATE</div>
           <div class="metric-value"><span id="hrValue">--</span><small>BPM</small></div>
-          <div class="metric-foot" id="hrFoot">Waiting for a stable waveform</div>
+          <div class="metric-foot" id="hrFoot">Waiting for a stable signal</div>
         </article>
         <article class="metric-card">
-          <div class="metric-label">PPG SIGNAL QUALITY</div>
-          <div class="metric-value metric-word" id="qualityValue">--</div>
-          <div class="metric-foot" id="qualityFoot">Not enough samples yet</div>
-        </article>
-        <article class="metric-card" id="contactCard">
-          <div class="metric-label">OPTICAL CONTACT</div>
-          <div class="metric-value metric-word" id="contactValue">--</div>
-          <div class="metric-foot" id="contactFoot">Waiting for optical baseline</div>
-        </article>
-      </div>
-
-      <div class="metric-grid secondary-metric-grid">
-        <article class="metric-card">
-          <div class="metric-label">IR AC/DC PROXY</div>
-          <div class="metric-value"><span id="piValue">--</span><small>%</small></div>
-          <div class="metric-foot">Relative pulsatile amplitude · experimental</div>
-        </article>
-        <article class="metric-card">
-          <div class="metric-label">RED/IR RATIO · SpO₂ RESEARCH</div>
-          <div class="metric-value"><span id="ratioValue">--</span></div>
-          <div class="metric-foot" id="ratioFoot">No calibrated SpO₂ output</div>
-        </article>
-        <article class="metric-card">
-          <div class="metric-label">RESPIRATORY RATE · RESEARCH</div>
+          <div class="metric-label">BREATHING RATE</div>
           <div class="metric-value"><span id="respValue">--</span><small>/min</small></div>
-          <div class="metric-foot" id="respFoot">Requires at least 30 seconds of usable data</div>
+          <div class="metric-foot" id="respFoot">Exploratory estimate</div>
+        </article>
+        <article class="metric-card">
+          <div class="metric-label">SIGNAL QUALITY</div>
+          <div class="metric-value metric-word" id="qualityValue">--</div>
+          <div class="metric-foot" id="qualityFoot">Waiting for samples</div>
         </article>
       </div>
 
-      <div class="metric-grid motion-metric-grid">
+      <div class="metric-grid secondary-grid">
+        <article class="metric-card" id="contactCard">
+          <div class="metric-label">SENSOR CONTACT</div>
+          <div class="metric-value metric-word" id="contactValue">--</div>
+          <div class="metric-foot" id="contactFoot">Waiting for optical contact</div>
+        </article>
         <article class="metric-card" id="motionStateCard">
-          <div class="metric-label">ACTIVITY PATTERN · EXPERIMENTAL</div>
+          <div class="metric-label">MOVEMENT</div>
           <div class="metric-value metric-word" id="motionStateValue">--</div>
-          <div class="metric-foot" id="imuAvailabilityFoot">Connect the MPU6050 to enable motion monitoring</div>
-        </article>
-        <article class="metric-card">
-          <div class="metric-label">MOTION SCORE</div>
-          <div class="metric-value"><span id="motionScoreValue">--</span><small>/100</small></div>
-          <div class="metric-foot">Rule-based motion intensity · experimental</div>
-        </article>
-        <article class="metric-card">
-          <div class="metric-label">ACCEL DYNAMIC RMS</div>
-          <div class="metric-value"><span id="accelRmsValue">--</span><small>mg</small></div>
-          <div class="metric-foot">Gravity component removed per rolling window</div>
-        </article>
-        <article class="metric-card">
-          <div class="metric-label">GYRO DYNAMIC RMS</div>
-          <div class="metric-value"><span id="gyroRmsValue">--</span><small>°/s</small></div>
-          <div class="metric-foot">Rolling angular-rate variation</div>
-        </article>
-        <article class="metric-card">
-          <div class="metric-label">IMU LINK</div>
-          <div class="metric-value metric-word" id="imuAvailabilityValue">DISCONNECTED</div>
-          <div class="metric-foot">MPU6050 · nominal 25 Hz</div>
+          <div class="metric-foot" id="imuAvailabilityFoot">Connect to begin motion monitoring</div>
         </article>
       </div>
-
-      <article class="panel chart-panel">
-        <div class="card-heading">
-          <div><h3>Head motion</h3><p>Rolling IMU dynamic acceleration and angular-rate variation · last 4 seconds</p></div>
-          <span class="small-status">MPU6050 · 25 Hz</span>
-        </div>
-        <canvas id="motionChart" class="chart-canvas" height="190" aria-label="Live IMU motion waveform"></canvas>
-        <p class="inline-note">Motion labels are experimental heuristics. High motion is not automatically treated as invalid PPG until the relationship is validated.</p>
-      </article>
-
-      <article class="panel chart-panel">
-        <div class="card-heading">
-          <div>
-            <h3>PPG waveform</h3>
-            <p>Filtered AC component · last 6 seconds</p>
-          </div>
-          <span class="live-indicator"><span></span> LIVE</span>
-        </div>
-        <canvas id="liveChart" class="chart-canvas" height="220" aria-label="Live filtered PPG waveform"></canvas>
-        <div class="legend-row">
-          <span><i class="legend-swatch red-swatch"></i> Red channel</span>
-          <span><i class="legend-swatch ir-swatch"></i> IR channel</span>
-        </div>
-      </article>
 
       <article class="panel session-panel">
         <div class="card-heading">
           <div>
-            <h3>Recording session</h3>
-            <p>Raw samples are saved on this phone while recording.</p>
+            <h3>Monitoring session</h3>
+            <p>PulseFrame automatically checks signal quality and movement.</p>
           </div>
-          <span class="recording-badge" id="recordingBadge">IDLE</span>
+          <span class="recording-badge" id="recordingBadge">READY</span>
         </div>
-        <div class="form-row">
-          <label for="locationSelect">Sensor location</label>
-          <select id="locationSelect">
-            <option value="nose">Nose</option>
-            <option value="temple">Temple</option>
-            <option value="ear">Ear</option>
-            <option value="finger">Finger (reference)</option>
-            <option value="other">Other</option>
-          </select>
-        </div>
-        <div class="form-row">
-          <label for="protocolSelect">Recording protocol</label>
-          <select id="protocolSelect">
-            <option value="natural_breathing">Natural breathing</option>
-            <option value="controlled_deep_breathing">Controlled deep breathing</option>
-            <option value="paced_breathing">Paced breathing</option>
-            <option value="other">Other / not specified</option>
-          </select>
-        </div>
-        <div class="form-row">
-          <label for="activityConditionSelect">Activity condition</label>
-          <select id="activityConditionSelect">
-            <option value="rest">Resting / stationary</option>
-            <option value="head_movement">Gentle head movement</option>
-            <option value="walking">Walking</option>
-            <option value="recovery">Recovery after movement</option>
-            <option value="other">Other / not specified</option>
-          </select>
-        </div>
-        <label class="notes-label" for="sessionNotes">Session notes (optional)</label>
-        <textarea id="sessionNotes" rows="2" maxlength="400" placeholder="e.g. Seated, glasses adjusted once, intentionally slow deep breaths..."></textarea>
-        <div class="session-stats">
+        <div class="session-summary-row">
           <div><span>Duration</span><strong id="durationValue">00:00</strong></div>
-          <div><span>Samples received</span><strong id="sampleCountValue">0</strong></div>
-          <div><span>Missing samples</span><strong id="missingCountValue">0</strong></div>
-          <div><span>Packets received</span><strong id="packetCountValue">0</strong></div>
-          <div><span>Contact-lost samples</span><strong id="contactLostCountValue">0</strong></div>
-          <div><span>HR-invalid samples</span><strong id="hrInvalidCountValue">0</strong></div>
-          <div><span>SpO₂-ineligible samples</span><strong id="spo2InvalidCountValue">0</strong></div>
-          <div><span>IMU samples received</span><strong id="imuSampleCountValue">0</strong></div>
-          <div><span>Missing IMU samples</span><strong id="imuMissingCountValue">0</strong></div>
+          <div><span>Data capture</span><strong>Automatic</strong></div>
         </div>
         <div class="button-row">
-          <button class="button button-primary" id="startButton" disabled>Start recording</button>
-          <button class="button button-danger" id="stopButton" disabled>Stop recording</button>
+          <button class="button button-primary" id="startButton" disabled>Start monitoring</button>
+          <button class="button button-danger" id="stopButton" disabled>Stop</button>
         </div>
-        <p class="inline-note" id="recordingNote">Connect the device to begin.</p>
+        <p class="inline-note" id="recordingNote">Connect your glasses to begin. For best results, start while still for a few seconds.</p>
       </article>
 
-      <div class="disclaimer">Research prototype only. Pulse-rate estimates and signal-quality indicators are experimental. The IR AC/DC proxy is not a clinical perfusion index; the RED/IR ratio is not an SpO₂ reading; contact loss and weak optical channels are marked invalid; respiratory-rate outputs are research estimates. None of these outputs are medical measurements.</div>
+      <article class="panel chart-panel">
+        <div class="card-heading">
+          <div><h3>Pulse trend</h3><p>Quality-qualified estimates from this session</p></div>
+          <span class="small-status">BPM</span>
+        </div>
+        <canvas id="liveChart" class="chart-canvas" height="190" aria-label="Pulse rate trend"></canvas>
+      </article>
+
+      <p class="micro-disclaimer">PulseFrame is an experimental wellness-monitoring prototype, not a medical device. Readings may be inaccurate and must not be used for diagnosis or treatment.</p>
     </section>
 
     <section class="tab-content" id="historyTab">
       <div class="section-heading">
-        <div>
-          <div class="eyebrow">LOCAL RECORDINGS</div>
-          <h2>Session history</h2>
-        </div>
+        <div><div class="eyebrow">YOUR RECORDINGS</div><h2>History</h2></div>
         <button class="button button-small button-quiet" id="refreshHistoryButton">Refresh</button>
       </div>
       <div class="history-list" id="historyList"></div>
-      <div class="empty-state" id="historyEmpty">No recordings saved yet. Start a session from the Live tab.</div>
+      <div class="empty-state" id="historyEmpty">No monitoring sessions yet. Start a session from Overview.</div>
       <article class="panel session-detail" id="sessionDetail" hidden>
         <div class="card-heading">
-          <div><div class="eyebrow">SESSION DETAILS</div><h3 id="detailTitle">Recording</h3><p id="detailSubtitle"></p></div>
+          <div><div class="eyebrow">SESSION SUMMARY</div><h3 id="detailTitle">Monitoring session</h3><p id="detailSubtitle"></p></div>
           <button class="button button-small button-quiet" id="closeDetailButton">Back</button>
         </div>
         <div class="detail-context" id="detailContext"></div>
         <div class="detail-metrics" id="detailMetrics"></div>
-        <div class="detail-chart-heading"><strong>Signal validity events</strong><small>Optical contact and stream interruptions</small></div>
-        <div class="event-list" id="detailEvents"></div>
-        <div class="detail-chart-heading"><strong>Stored raw PPG preview</strong><small>Downsampled for display</small></div>
-        <canvas id="detailChart" class="chart-canvas" height="190"></canvas>
-        <div class="detail-chart-heading"><strong>Candidate pulse-rate timeline</strong><small>Only quality-qualified windows</small></div>
+        <div class="detail-chart-heading"><strong>Pulse trend</strong><small>Qualified windows only</small></div>
         <canvas id="detailHrChart" class="chart-canvas" height="170"></canvas>
-        <div class="detail-chart-heading"><strong>Stored IMU motion features</strong><small>Dynamic acceleration and angular-rate RMS</small></div>
-        <canvas id="detailMotionChart" class="chart-canvas" height="170"></canvas>
+        <div class="event-list" id="detailEvents"></div>
         <div class="button-row">
-          <button class="button button-primary" id="exportCsvButton">Export PPG CSV</button>
-          <button class="button button-quiet" id="exportImuCsvButton">Export IMU CSV</button>
-        </div>
-        <div class="button-row">
-          <button class="button button-quiet" id="exportMetadataButton">Export session JSON</button>
-        </div>
-        <div class="button-row">
+          <button class="button button-quiet" id="exportMetadataButton">Export session summary</button>
           <button class="button button-danger" id="deleteSessionButton">Delete session</button>
         </div>
       </article>
@@ -243,47 +145,70 @@
 
     <section class="tab-content" id="analyticsTab">
       <div class="section-heading">
-        <div><div class="eyebrow">YOUR DATA</div><h2>Analytics</h2></div>
-        <span class="small-status">Local data</span>
+        <div><div class="eyebrow">LONGER-TERM VIEW</div><h2>Insights</h2></div>
+        <span class="small-status">Based on saved sessions</span>
       </div>
-      <div class="metric-grid">
-        <article class="metric-card"><div class="metric-label">SAVED SESSIONS</div><div class="metric-value"><span id="analyticsSessions">0</span></div><div class="metric-foot">On this browser</div></article>
-        <article class="metric-card"><div class="metric-label">AVERAGE CANDIDATE HR</div><div class="metric-value"><span id="analyticsHr">--</span><small>BPM</small></div><div class="metric-foot">Experimental, quality-qualified windows</div></article>
-        <article class="metric-card"><div class="metric-label">MEAN IR AC/DC PROXY</div><div class="metric-value"><span id="analyticsPi">--</span><small>%</small></div><div class="metric-foot">Relative amplitude, not clinical PI</div></article>
-        <article class="metric-card"><div class="metric-label">RESPIRATORY CONSENSUS WINDOWS</div><div class="metric-value"><span id="analyticsResp">0</span></div><div class="metric-foot">Research-only candidate windows</div></article>
-        <article class="metric-card"><div class="metric-label">SpO₂ RATIO-ELIGIBLE WINDOWS</div><div class="metric-value"><span id="analyticsSpo2Eligible">0</span></div><div class="metric-foot">Uncalibrated optical ratio only</div></article>
-        <article class="metric-card"><div class="metric-label">CONTACT-LOSS EVENTS</div><div class="metric-value"><span id="analyticsContactLoss">0</span></div><div class="metric-foot">Detected invalid optical segments</div></article>
-        <article class="metric-card"><div class="metric-label">WEAK-CHANNEL EVENTS</div><div class="metric-value"><span id="analyticsWeakChannels">0</span></div><div class="metric-foot">RED/IR channel-quality warnings</div></article>
-        <article class="metric-card"><div class="metric-label">HR-INVALID SAMPLES</div><div class="metric-value"><span id="analyticsHrInvalid">0</span></div><div class="metric-foot">Samples excluded from HR processing</div></article>
-        <article class="metric-card"><div class="metric-label">REPORTABLE HR WINDOWS</div><div class="metric-value"><span id="analyticsCoverage">--</span><small>%</small></div><div class="metric-foot">Qualified windows / all windows</div></article>
-        <article class="metric-card"><div class="metric-label">SAMPLE INTEGRITY</div><div class="metric-value"><span id="analyticsIntegrity">--</span><small>%</small></div><div class="metric-foot">Received / expected samples</div></article>
-        <article class="metric-card"><div class="metric-label">SAVED IMU SAMPLES</div><div class="metric-value"><span id="analyticsImuSamples">0</span></div><div class="metric-foot">25 Hz nominal motion records</div></article>
-        <article class="metric-card"><div class="metric-label">SESSIONS WITH IMU</div><div class="metric-value"><span id="analyticsMotionSessions">0</span></div><div class="metric-foot">Sessions with accelerometer and gyroscope data</div></article>
-        <article class="metric-card"><div class="metric-label">MISSING IMU SAMPLES</div><div class="metric-value"><span id="analyticsImuMissing">0</span></div><div class="metric-foot">Estimated from IMU elapsed-time gaps</div></article>
-        <article class="metric-card"><div class="metric-label">MEAN MOTION SCORE</div><div class="metric-value"><span id="analyticsMotionScore">--</span><small>/100</small></div><div class="metric-foot">Experimental session averages</div></article>
+      <div class="metric-grid insight-grid">
+        <article class="metric-card"><div class="metric-label">SESSIONS</div><div class="metric-value"><span id="analyticsSessions">0</span></div><div class="metric-foot">Saved on this phone</div></article>
+        <article class="metric-card"><div class="metric-label">AVERAGE PULSE</div><div class="metric-value"><span id="analyticsHr">--</span><small>BPM</small></div><div class="metric-foot">Quality-qualified windows</div></article>
+        <article class="metric-card"><div class="metric-label">STILL-PERIOD PULSE</div><div class="metric-value"><span id="analyticsStillPulse">--</span><small>BPM</small></div><div class="metric-foot">Median pulse during IMU-labelled still periods</div></article>
+        <article class="metric-card"><div class="metric-label">MEDIAN BREATHING</div><div class="metric-value"><span id="analyticsResp">--</span><small>/min</small></div><div class="metric-foot">Exploratory estimate across usable windows</div></article>
+        <article class="metric-card"><div class="metric-label">PULSE COVERAGE</div><div class="metric-value"><span id="analyticsCoverage">--</span><small>%</small></div><div class="metric-foot">Qualified windows across sessions</div></article>
+        <article class="metric-card"><div class="metric-label">RECORDING COMPLETENESS</div><div class="metric-value"><span id="analyticsIntegrity">--</span><small>%</small></div><div class="metric-foot">Received vs expected PPG samples</div></article>
       </div>
       <article class="panel chart-panel">
-        <div class="card-heading"><div><h3>Session pulse-rate trend</h3><p>Experimental estimates, not a diagnostic trend</p></div></div>
+        <div class="card-heading"><div><h3>Pulse history</h3><p>Quality-qualified estimates across your recent sessions</p></div></div>
         <canvas id="analyticsChart" class="chart-canvas" height="220"></canvas>
       </article>
       <article class="panel storage-panel">
-        <div class="card-heading"><div><h3>Sensor-location comparison</h3><p>Aggregate of saved sessions; compare only sessions with similar posture and conditions.</p></div></div>
-        <div id="locationComparison"></div>
-        <p class="inline-note">*R is an uncalibrated red/IR research ratio, not oxygen saturation. Compare locations only under similar conditions.</p>
+        <div class="card-heading"><div><h3>Movement summary</h3><p>Experimental movement labels from the glasses’ motion sensor; not validated activity recognition</p></div></div>
+        <div id="analyticsMovement" class="movement-summary">No movement data yet.</div>
       </article>
-      <article class="panel storage-panel">
-        <div class="card-heading"><div><h3>Local storage</h3><p>Data stays in this browser until exported or deleted.</p></div></div>
-        <div class="session-stats">
-          <div><span>Stored raw samples</span><strong id="analyticsSamples">0</strong></div>
-          <div><span>Storage estimate</span><strong id="storageEstimate">Checking…</strong></div>
+      <p class="micro-disclaimer">These trends are exploratory. The prototype has not been clinically validated, and the estimates are not medical measurements.</p>
+    </section>
+
+    <section class="tab-content" id="settingsTab">
+      <div class="section-heading"><div><div class="eyebrow">DEVICE & DATA</div><h2>Settings</h2></div></div>
+      <article class="panel settings-panel">
+        <h3>Local data</h3>
+        <p>Your recordings stay in this browser on this phone. They are not uploaded to a cloud service.</p>
+        <div class="settings-stat"><span>Browser storage used</span><strong id="storageEstimate">Checking…</strong></div>
+        <div class="settings-stat"><span>Storage protection</span><strong id="storagePersistence">Checking…</strong></div>
+        <button class="button button-quiet" id="persistStorageButton">Protect saved data</button>
+      </article>
+      <article class="panel settings-panel">
+        <h3>Raw recording retention</h3>
+        <p>Original sensor samples are kept temporarily. Session summaries and derived trends remain after raw samples are cleared.</p>
+        <label class="settings-label" for="rawRetentionSelect">Keep original sensor samples for</label>
+        <select id="rawRetentionSelect">
+          <option value="3">3 days</option>
+          <option value="7" selected>7 days</option>
+          <option value="14">14 days</option>
+          <option value="30">30 days</option>
+        </select>
+        <p class="inline-note" id="retentionStatus">Expired raw samples are removed automatically; summaries are preserved.</p>
+      </article>
+      <article class="panel settings-panel">
+        <h3>Backup & restore</h3>
+        <p>Download a backup regularly. A backup includes saved summaries and any raw samples that have not yet expired.</p>
+        <div class="button-row">
+          <button class="button button-primary" id="backupButton">Download backup</button>
+          <button class="button button-quiet" id="chooseRestoreButton">Choose backup</button>
         </div>
-        <div class="button-row"><button class="button button-primary" id="backupButton">Download all data (JSON)</button></div>
+        <input type="file" id="restoreFile" accept="application/json,.json" hidden>
+        <p class="inline-note" id="restoreFileName">No backup selected.</p>
+        <button class="button button-quiet" id="restoreButton" disabled>Restore selected backup</button>
       </article>
-      <div class="disclaimer">These analytics are intended for engineering evaluation. They have not been clinically validated.</div>
+      <article class="panel settings-panel">
+        <h3>Using PulseFrame</h3>
+        <p>Wear the glasses securely, connect from Chrome on Android, and start monitoring. Keep the phone nearby and this page open for continuous recording. Signal quality and movement are assessed automatically.</p>
+        <p class="inline-note">For research methods, hardware details, processing validation and limitations, see the project documentation.</p>
+      </article>
+      <p class="micro-disclaimer">PulseFrame is a student research prototype. It is not intended for medical decisions.</p>
     </section>
   </main>
 
-  <footer class="app-footer">PulseFrame · Embedded Systems Design Project · PPG + IMU · Data stored locally</footer>
+  <footer class="app-footer">PulseFrame · Local-first experimental monitoring</footer>
   <script type="module" src="./js/app.js"></script>
 </body>
 </html>

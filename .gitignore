@@ -4,3 +4,22 @@
 *.hex
 *.bin
 *.elf
+node_modules/
+coverage/
+.env
+.env.*
+*.log
+*.csv.tmp
+
+# Local recordings and private session exports (do not commit personal sensor data)
+analysis/input/
+analysis/private/
+analysis/private_data/
+analysis/raw_recordings/
+analysis/output/
+analysis-output/
+private-recordings/
+pulseframe_finger_*.csv
+pulseframe_nose_*.csv
+pulseframe_*_imu.csv
+pulseframe_session_*_metadata.json

@@ -23,20 +23,20 @@ Additional checks:
 - `node --check docs/js/ble.js` — pass.
 - `node --check docs/js/motion.js` — pass.
 - Firmware static assertions — pass.
-- Replay script against Sessions 25–32 — completed.
+- Replay script against Trials A–H — completed.
 
 ## Replay observations
 
 The updated motion processor classified:
 
-- Session 25 (finger rest): baseline accepted; 1,520 stationary windows after 124 calibration windows.
-- Session 26 (finger head movement): baseline accepted; 769 stationary and 778 low-level-motion windows after calibration.
-- Session 27 (finger walking): calibration rejected because the initial segment was active; walking-like/general-motion states dominated.
-- Session 28 (finger recovery): baseline accepted; 1,356 stationary and 46 low-level-motion windows.
-- Session 29 (nose rest): baseline accepted; 855 stationary and 77 low-level-motion windows.
-- Session 30 (nose head movement): calibration rejected because the initial segment was active; general-motion dominated.
-- Session 31 (nose walking): calibration rejected because the initial segment was active; walking-like/general-motion dominated.
-- Session 32 (nose recovery): calibration rejected because the initial segment was not sufficiently stationary; low-level-motion/warming-up remained.
+- Trial A (finger rest): baseline accepted; 1,520 stationary windows after 124 calibration windows.
+- Trial B (finger head movement): baseline accepted; 769 stationary and 778 low-level-motion windows after calibration.
+- Trial C (finger walking): calibration rejected because the initial segment was active; walking-like/general-motion states dominated.
+- Trial D (finger recovery): baseline accepted; 1,356 stationary and 46 low-level-motion windows.
+- Trial E (nose rest): baseline accepted; 855 stationary and 77 low-level-motion windows.
+- Trial F (nose head movement): calibration rejected because the initial segment was active; general-motion dominated.
+- Trial G (nose walking): calibration rejected because the initial segment was active; walking-like/general-motion dominated.
+- Trial H (nose recovery): calibration rejected because the initial segment was not sufficiently stationary; low-level-motion/warming-up remained.
 
 Offline nearest-sample replay against the complete IMU stream:
 
@@ -48,8 +48,8 @@ This is an offline nearest-neighbour target analysis over complete recorded stre
 
 ## Not performed
 
-- Arduino CLI/IDE compilation against the user's installed ESP32 core and library versions (Arduino CLI is not available in this build environment).
-- Physical firmware upload to the user's XIAO.
+- Arduino CLI/IDE compilation against the target ESP32 core and library versions (Arduino CLI is not available in this build environment).
+- Physical firmware upload to the XIAO ESP32-C3 board.
 - Live Android Chrome recording with M3.0.3 firmware.
 
-The user's next step is physical upload and a short stationary acceptance recording.
+Physical release verification requires a firmware upload and a short stationary acceptance recording.
